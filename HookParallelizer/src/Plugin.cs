@@ -24,6 +24,9 @@ public sealed partial class Plugin : BaseUnityPlugin {
     private static readonly ConcurrentDictionary<IDetour, IPendingDetour> _detourToPendingDetour = [ ];
     private static readonly ConcurrentBag<DummyDetour> _deferredDummyDisposals = [ ];
 
+    private static readonly EventWaitHandle _notifyWaitForHooks = new(true, EventResetMode.AutoReset);
+    private static readonly EventWaitHandle _notifyDetours = new(true, EventResetMode.AutoReset);
+
     private Plugin() {
         _instance = this;
 
@@ -52,9 +55,8 @@ public sealed partial class Plugin : BaseUnityPlugin {
     }
 
     private static void WaitForHooks() {
-        // TODO: wait for notification
         while (_methodDetours.Count > 0)
-            Thread.Sleep(10);
+            _notifyWaitForHooks.WaitOne();
     }
 
     private static void HookApplicationThread() {
@@ -63,13 +65,15 @@ public sealed partial class Plugin : BaseUnityPlugin {
                 ApplyPendingDetoursFor(method, false);
                 continue;
             }
-            // TODO: notify wait for hooks
+
+            _notifyWaitForHooks.Set();
+
             if (_deferredDummyDisposals.TryTake(out DummyDetour dummyDetour)) {
                 dummyDetour.Dispose();
                 continue;
             }
-            // TODO: wait for notification
-            Thread.Sleep(10);
+
+            _notifyDetours.WaitOne();
         }
     }
 
@@ -308,7 +312,7 @@ public sealed partial class Plugin : BaseUnityPlugin {
             else {
                 _methodDetours[detour.method] = ([ detour ], new DummyDetour(detour.method));
                 _methodsWithDetours.Add(detour.method);
-                // TODO: notify hook application
+                _notifyDetours.Set();
             }
         }
     }
