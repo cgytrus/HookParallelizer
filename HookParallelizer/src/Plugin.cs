@@ -32,11 +32,11 @@ public sealed partial class Plugin : BaseUnityPlugin {
                 orig(self);
                 StopCollection();
                 stopwatch.Stop();
-                Logger.LogInfo($"collecting took {stopwatch.Elapsed}");
+                LogInfo($"collecting took {stopwatch.Elapsed}");
                 stopwatch.Restart();
                 ApplyHooks();
                 stopwatch.Stop();
-                Logger.LogInfo($"applying took {stopwatch.Elapsed}");
+                LogInfo($"applying took {stopwatch.Elapsed}");
             };
         }
 
@@ -73,7 +73,7 @@ public sealed partial class Plugin : BaseUnityPlugin {
             nint templateStart = template.GetNativeStart();
             nint templateJitInfo = mono_jit_info_table_find(mono_domain_get(), templateStart);
             int templateSize = mono_jit_info_get_code_size(templateJitInfo);
-            _instance.Logger.LogDebug($"orig dummy detour template: {templateStart.ToString("x")} + {templateSize:x}");
+            LogDebug($"orig dummy detour template: {templateStart.ToString("x")} + {templateSize:x}");
 
             // the ret instruction at the end will be replaced with a jump which takes more space
             // so increase the template size a bit
@@ -90,11 +90,11 @@ public sealed partial class Plugin : BaseUnityPlugin {
                 }
             }
             if (_templateSelfDetourOffsets.Count == 0) {
-                _instance.Logger.LogError("couldnt find placeholder in dummy detour template!!! shit will break!!!!");
+                LogError("couldnt find placeholder in dummy detour template!!! shit will break!!!!");
             }
             else {
                 string offsets = string.Join(", ", _templateSelfDetourOffsets.Select(x => x.ToString("x")));
-                _instance.Logger.LogDebug($"dummy detour placeholder offsets: {offsets}");
+                LogDebug($"dummy detour placeholder offsets: {offsets}");
             }
         }
 
@@ -107,21 +107,21 @@ public sealed partial class Plugin : BaseUnityPlugin {
 
             MethodBase target = selfDetour.Method;
 
-            _instance.Logger.LogInfo("called hooked method while hook parallelizer is active, applying some hooks early");
-            _instance.Logger.LogInfo($"   {target.GetID()}");
+            LogInfo("called hooked method while hook parallelizer is active, applying some hooks early");
+            LogInfo($"   {target.GetID()}");
 
             // undo dummy detour
-            _instance.Logger.LogDebug("   undoing dummy detour");
+            LogDebug("   undoing dummy detour");
             selfDetour.Dispose();
 
             // apply pending detour
-            _instance.Logger.LogDebug("   applying pending detours");
+            LogDebug("   applying pending detours");
             foreach (IPendingDetour detour in _instance._pendingDetours[target])
                 detour.InvokeCtor();
             _instance._pendingDetours.Remove(target);
 
-            _instance.Logger.LogDebug($"   register args: {p0:x8} {p1:x8} {p2:x8} {p3:x8}");
-            _instance.Logger.LogDebug("   jumping back");
+            LogDebug($"   register args: {p0:x8} {p1:x8} {p2:x8} {p3:x8}");
+            LogDebug("   jumping back");
 
             // make sure the 4 parameters that are stored in registers get set in the registers
             // we do this by calling an empty method with 4 parameters
@@ -138,14 +138,14 @@ public sealed partial class Plugin : BaseUnityPlugin {
         private ulong _selfDetourHandle;
 
         public DummyDetour(MethodBase method) {
-            //_instance.Logger.LogDebug($"creating dummy detour @ {method.GetID()}");
+            LogDebug($"creating dummy detour @ {method.GetID()}");
 
             _targetMethod = method.Pin();
             Apply();
         }
 
         private void Apply() {
-            //_instance.Logger.LogDebug($"applying dummy detour @ {method.GetID()}");
+            LogDebug($"applying dummy detour @ {_targetMethod.GetID()}");
 
             nint target = _targetMethod.GetNativeStart();
 
@@ -176,7 +176,7 @@ public sealed partial class Plugin : BaseUnityPlugin {
             DetourHelper.Native.FlushICache(temp);
             DetourHelper.Native.Free(temp);
 
-            //_instance.Logger.LogDebug($"   {target.ToString("x")} > {_detour.ToString("x")} + {_template.Length:x}");
+            LogDebug($"   {target.ToString("x")} > {_detour.ToString("x")} + {_template.Length:x}");
         }
 
         public void Dispose() {
@@ -196,7 +196,7 @@ public sealed partial class Plugin : BaseUnityPlugin {
     }
 
     private void StartCollection() {
-        Logger.LogDebug("starting hook collection");
+        LogDebug("starting hook collection");
 
         _tempHooks.Push(new Hook(typeof(ILHook).GetMethod("Dispose"), On_ILHook_Dispose));
         _tempHooks.Push(new Hook(typeof(Hook).GetMethod("Dispose"), On_Hook_Dispose));
@@ -210,7 +210,7 @@ public sealed partial class Plugin : BaseUnityPlugin {
     }
 
     private void StopCollection() {
-        Logger.LogDebug("stopping hook collection");
+        LogDebug("stopping hook collection");
         while (_tempHooks.Count > 0)
             _tempHooks.Pop().Dispose();
     }
@@ -221,13 +221,13 @@ public sealed partial class Plugin : BaseUnityPlugin {
         ILContext.Manipulator manipulator,
         ref ILHookConfig config
     ) {
-        //Logger.LogDebug($"adding il hook from {from.GetID()} to {manipulator.Method.GetID()}");
+        LogDebug($"adding il hook from {from.GetID()} to {manipulator.Method.GetID()}");
         AddPendingDetour(new PendingILHook(self, from, manipulator, config));
     }
 
     private void On_ILHook_Dispose(Action<ILHook> orig, ILHook self) {
         if (self.IsValid) {
-            //Logger.LogDebug($"removing il hook from {self.Method.GetID()}");
+            LogDebug($"removing il hook from {self.Method.GetID()}");
             orig(self);
         }
         else {
@@ -241,13 +241,13 @@ public sealed partial class Plugin : BaseUnityPlugin {
             new PendingHook(self, from, to, target, config).InvokeCtor();
             return;
         }
-        //Logger.LogDebug($"adding hook from {from.GetID()} to {to.GetID()}");
+        LogDebug($"adding hook from {from.GetID()} to {to.GetID()}");
         AddPendingDetour(new PendingHook(self, from, to, target, config));
     }
 
     private void On_Hook_Dispose(Action<Hook> orig, Hook self) {
         if (self.Detour is not null) {
-            //Logger.LogDebug($"removing hook from {self.Method.GetID()}");
+            LogDebug($"removing hook from {self.Method.GetID()}");
             orig(self);
         }
         else {
@@ -256,7 +256,7 @@ public sealed partial class Plugin : BaseUnityPlugin {
     }
 
     private void AddPendingDetour(IPendingDetour detour) {
-        //Logger.LogDebug($"adding pending detour to {detour.method.GetID()}");
+        LogDebug($"adding pending detour to {detour.method.GetID()}");
         _detourToPendingDetour[detour.detour] = detour;
         if (_pendingDetours.TryGetValue(detour.method, out List<IPendingDetour> detours)) {
             detours.Add(detour);
@@ -270,18 +270,18 @@ public sealed partial class Plugin : BaseUnityPlugin {
     private void RemovePendingDetour(IDetour detour) {
         if (!_detourToPendingDetour.TryGetValue(detour, out IPendingDetour pending))
             return;
-        //Logger.LogDebug($"removing pending detour from {pending.method.GetID()}");
+        LogDebug($"removing pending detour from {pending.method.GetID()}");
         _pendingDetours[pending.method].Remove(pending);
         if (_pendingDetours[pending.method].Count == 0)
             _pendingDetours.Remove(pending.method);
     }
 
     private void ApplyHooks() {
-        Logger.LogDebug("clearing dummy detours in parallel");
+        LogDebug("clearing dummy detours in parallel");
         Parallel.ForEach(_dummyDetours, dummyDetour => dummyDetour.Dispose());
         _dummyDetours.Clear();
 
-        Logger.LogInfo($"Applying {_pendingDetours.Count} hooks in parallel");
+        LogInfo($"Applying {_pendingDetours.Count} hooks in parallel");
         Parallel.ForEach(
             _pendingDetours.Values,
             detours => {
@@ -319,7 +319,7 @@ public sealed partial class Plugin : BaseUnityPlugin {
         public MethodBase method => from;
 
         public void InvokeCtor() {
-            //_instance.Logger.LogDebug($"   invoking hook ctor to {to.GetID()}");
+            LogDebug($"   invoking hook ctor to {to.GetID()}");
             Ctor ctor = _ctorHook is { IsValid: true, IsApplied: true } && _ctorTrampoline is not null
                 ? _ctorTrampoline : _ctor;
             ctor(hook, from, to, target, ref config);
@@ -356,7 +356,7 @@ public sealed partial class Plugin : BaseUnityPlugin {
         public MethodBase method => from;
 
         public void InvokeCtor() {
-            //_instance.Logger.LogDebug($"   invoking il hook ctor to {manipulator.Method.GetID()}");
+            LogDebug($"   invoking il hook ctor to {manipulator.Method.GetID()}");
             Ctor ctor = _ctorHook is { IsValid: true, IsApplied: true } && _ctorTrampoline is not null
                 ? _ctorTrampoline : _ctor;
             ctor(hook, from, manipulator, ref config);
@@ -370,5 +370,22 @@ public sealed partial class Plugin : BaseUnityPlugin {
             _ctorTrampoline = _ctorHook.GenerateTrampoline<Ctor>();
             return _ctorHook;
         }
+    }
+
+    private static void LogError(object data) {
+        _instance.Logger.LogError(data);
+    }
+
+    private static void LogWarning(object data) {
+        _instance.Logger.LogWarning(data);
+    }
+
+    private static void LogInfo(object data) {
+        _instance.Logger.LogInfo(data);
+    }
+
+    [Conditional("DEBUG")]
+    private static void LogDebug(object data) {
+        _instance.Logger.LogDebug(data);
     }
 }
