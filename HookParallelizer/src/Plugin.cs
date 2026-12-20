@@ -50,8 +50,12 @@ public sealed partial class Plugin : BaseUnityPlugin {
 
         int threadCount = Math.Max(Environment.ProcessorCount - 2, 1);
         LogInfo($"starting {threadCount} hook application threads");
-        for (int i = 0; i < threadCount; i++)
-            new Thread(HookApplicationThread).Start();
+        for (int i = 0; i < threadCount; i++) {
+            Thread thread = new(HookApplicationThread) {
+                Name = $"hook application thread {i}"
+            };
+            thread.Start();
+        }
     }
 
     private static void WaitForHooks() {
