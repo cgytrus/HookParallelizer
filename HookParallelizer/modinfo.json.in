@@ -1,0 +1,15 @@
+{
+    "id": "#ID#",
+    "name": "#NAME#",
+    "version": "#VERSION#",
+    "hide_version": #HIDE_VERSION#,
+    "target_game_version": "#TARGET_GAME_VERSION#",
+    "authors": "#AUTHORS#",
+    "description": "#DESCRIPTION#",
+    "youtube_trailer_id": "#YOUTUBE_TRAILER_ID#",
+    "requirements": [ #REQUIREMENTS# ],
+    "requirements_names": [ #REQUIREMENT_NAMES# ],
+    "tags": [ #TAGS# ],
+    "priorities": [ #PRIORITIES# ],
+    "checksum_override_version": #CHECKSUM_OVERRIDE_VERSION#
+}

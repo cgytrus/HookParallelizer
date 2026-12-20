@@ -1,0 +1,61 @@
+<Project Sdk="Microsoft.NET.Sdk">
+    <PropertyGroup>
+        <ModId>cwonfig.hook-parallelizer</ModId>
+        <ModName>Hook Parallelizer</ModName>
+        <ModVersion>0.0.0</ModVersion>
+        <ModHideVersion>false</ModHideVersion>
+        <ModTargetGameVersion>v1.11.8</ModTargetGameVersion>
+        <ModAuthors>cwonfig</ModAuthors>
+        <ModDescription/>
+        <ModYoutubeTrailerId/>
+        <ModChecksumOverrideVersion>false</ModChecksumOverrideVersion>
+        <ModChecksumOverrideVersion Condition="'$(Configuration)' == 'Debug'">true</ModChecksumOverrideVersion>
+    </PropertyGroup>
+
+    <!-- Optional metadata for dependency tags: BepInExValue, ConstMemberNameBase -->
+    <ItemGroup>
+        <ModHardDependencyIds Include=";" Name="" Visible="false"/>
+        <ModSoftDependencyIds Include=";" Name="" Visible="false"/>
+        <ModTags Include=";" Visible="false"/>
+    </ItemGroup>
+
+    <PropertyGroup>
+        <RootNamespace>HookParallelizer</RootNamespace>
+        <AssemblyName>$(ModId)</AssemblyName>
+        <AssemblyTitle>$(ModName)</AssemblyTitle>
+        <AssemblyVersion>$(ModVersion)</AssemblyVersion>
+        <InformationalVersion>$(ModVersion)</InformationalVersion>
+        <IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>
+    </PropertyGroup>
+
+    <PropertyGroup>
+        <TargetFramework>netstandard2.0</TargetFramework>
+        <LangVersion>15</LangVersion>
+        <Nullable>enable</Nullable>
+        <GenerateNullableAttributes>true</GenerateNullableAttributes>
+        <WarningsAsErrors>Nullable</WarningsAsErrors>
+        <DefineConstants>$(DefineConstants)</DefineConstants>
+    </PropertyGroup>
+
+    <PropertyGroup>
+        <SolutionDirPath>$(MSBuildThisFileDirectory)../../</SolutionDirPath>
+        <PathMap>$(MSBuildProjectDirectory)/src/=/,$(MSBuildProjectDirectory)/obj/$(Configuration)/$(TargetFramework)/=/</PathMap>
+    </PropertyGroup>
+
+    <ItemGroup>
+        <PackageReference Include="BepInEx.AssemblyPublicizer.MSBuild" Version="0.4.3" PrivateAssets="all"/>
+        <PackageReference Include="BepInEx.Analyzers" Version="1.0.8" PrivateAssets="all"/>
+        <PackageReference Include="BepInEx.Core" Version="5.4.17" PrivateAssets="all"/>
+        <PackageReference Include="UnityEngine.Modules" Version="2020.3.45" PrivateAssets="all"/>
+        <PackageReference Include="PolySharp" Version="1.17.1" PrivateAssets="all"/>
+    </ItemGroup>
+
+
+    <Target Name="CopyOutputFiles" AfterTargets="PostBuildEvent">
+        <Copy SourceFiles="$(OutDir)$(TargetName).dll" DestinationFolder="$(SolutionDir)dist/plugins"/>
+        <Copy SourceFiles="$(OutDir)$(TargetName).pdb" DestinationFolder="$(SolutionDir)dist/plugins"/>
+    </Target>
+
+    <Import Project="ReferenceAndStripAssemblies.targets"/>
+    <Import Project="ConfigureFiles.targets"/>
+</Project>

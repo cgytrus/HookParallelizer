@@ -1,0 +1,140 @@
+<Project>
+    <Target Name="ConfigureFiles" AfterTargets="ResolveReferences" BeforeTargets="FindReferenceAssembliesForReferences">
+        <ItemGroup>
+            <ConstMemberNames
+                Include="@(ModHardDependencyIds->'%(ConstMemberNameBase)Id')"
+                Condition="'%(ModHardDependencyIds.ConstMemberNameBase)' != '' And '%(ModHardDependencyIds.BepInExValue)' == ''"
+                Value="%(Identity)"
+            />
+            <ConstMemberNames
+                Include="@(ModHardDependencyIds->'%(ConstMemberNameBase)IdRainWorld')"
+                Condition="'%(ModHardDependencyIds.ConstMemberNameBase)' != '' And '%(ModHardDependencyIds.BepInExValue)' != ''"
+                Value="%(Identity)"
+            />
+            <ConstMemberNames
+                Include="@(ModHardDependencyIds->'%(ConstMemberNameBase)IdBepInEx')"
+                Condition="'%(ModHardDependencyIds.ConstMemberNameBase)' != '' And '%(ModHardDependencyIds.BepInExValue)' != ''"
+                Value="%(ModHardDependencyIds.BepInExValue)"
+            />
+            <ConstMemberNames
+                Include="@(ModHardDependencyIds->'%(ConstMemberNameBase)Name')"
+                Condition="'%(ModHardDependencyIds.ConstMemberNameBase)' != '' And '%(ModHardDependencyIds.BepInExValue)' == ''"
+                Value="%(Name)"
+            />
+            <ConstMemberNames
+                Include="@(ModHardDependencyIds->'%(ConstMemberNameBase)NameRainWorld')"
+                Condition="'%(ModHardDependencyIds.ConstMemberNameBase)' != '' And '%(ModHardDependencyIds.BepInExValue)' != ''"
+                Value="%(Name)"
+            />
+            <ConstMemberNames
+                Include="@(ModHardDependencyIds->'%(ConstMemberNameBase)NameBepInEx')"
+                Condition="'%(ModHardDependencyIds.ConstMemberNameBase)' != '' And '%(ModHardDependencyIds.BepInExValue)' != ''"
+                Value="%(Name)"
+            />
+        </ItemGroup>
+
+        <ItemGroup>
+            <ConstMemberNames
+                Include="@(ModSoftDependencyIds->'%(ConstMemberNameBase)Id')"
+                Condition="'%(ModSoftDependencyIds.ConstMemberNameBase)' != '' And '%(ModSoftDependencyIds.BepInExValue)' == ''"
+                Value="%(Identity)"
+            />
+            <ConstMemberNames
+                Include="@(ModSoftDependencyIds->'%(ConstMemberNameBase)IdRainWorld')"
+                Condition="'%(ModSoftDependencyIds.ConstMemberNameBase)' != '' And '%(ModSoftDependencyIds.BepInExValue)' != ''"
+                Value="%(Identity)"
+            />
+            <ConstMemberNames
+                Include="@(ModSoftDependencyIds->'%(ConstMemberNameBase)IdBepInEx')"
+                Condition="'%(ModSoftDependencyIds.ConstMemberNameBase)' != '' And '%(ModSoftDependencyIds.BepInExValue)' != ''"
+                Value="%(ModSoftDependencyIds.BepInExValue)"
+            />
+            <ConstMemberNames
+                Include="@(ModSoftDependencyIds->'%(ConstMemberNameBase)Name')"
+                Condition="'%(ModSoftDependencyIds.ConstMemberNameBase)' != '' And '%(ModSoftDependencyIds.BepInExValue)' == ''"
+                Value="%(Name)"
+            />
+            <ConstMemberNames
+                Include="@(ModSoftDependencyIds->'%(ConstMemberNameBase)NameRainWorld')"
+                Condition="'%(ModSoftDependencyIds.ConstMemberNameBase)' != '' And '%(ModSoftDependencyIds.BepInExValue)' != ''"
+                Value="%(Name)"
+            />
+            <ConstMemberNames
+                Include="@(ModSoftDependencyIds->'%(ConstMemberNameBase)NameBepInEx')"
+                Condition="'%(ModSoftDependencyIds.ConstMemberNameBase)' != '' And '%(ModSoftDependencyIds.BepInExValue)' != ''"
+                Value="%(Name)"
+            />
+        </ItemGroup>
+
+        <ItemGroup>
+            <HardDependencyIdsBepInEx Include="@(ModHardDependencyIds)" Condition="'%(ModHardDependencyIds.BepInExValue)' == ''"/>
+            <HardDependencyIdsBepInEx Include="@(ModHardDependencyIds->'%(BepInExValue)')" Condtion="'%(ModHardDependencyIds.BepInExValue) != ''"/>
+            <SoftDependencyIdsBepInEx Include="@(ModSoftDependencyIds)" Condition="'%(ModSoftDependencyIds.BepInExValue)' == ''"/>
+            <SoftDependencyIdsBepInEx Include="@(ModSoftDependencyIds->'%(BepInExValue)')" Condtion="'%(ModSoftDependencyIds.BepInExValue) != ''"/>
+        </ItemGroup>
+
+        <PropertyGroup>
+            <RequirementsString Condition="'@(ModHardDependencyIds)' != ''">"@(ModHardDependencyIds, '", "')"</RequirementsString>
+            <RequirementNames Condition="'@(ModHardDependencyIds)' != ''">"@(ModHardDependencyIds->'%(Name)', '", "')"</RequirementNames>
+            <TagsString Condition="'@(ModTags)' != ''">"@(ModTags, '", "')"</TagsString>
+            <PrioritiesString Condition="'@(ModSoftDependencyIds)' != ''">"@(ModSoftDependencyIds, '", "')"</PrioritiesString>
+        </PropertyGroup>
+
+        <PropertyGroup>
+            <ConstMembersString Condition="'@(ConstMemberNames)' != ''">public const string%0a        @(ConstMemberNames->'%(Identity) = "%(Value)"', ',%0a        ');</ConstMembersString>
+            <HardDependencyAttributesString Condition="'@(HardDependencyIdsBepInEx)' != ''">[BepInDependency("@(HardDependencyIdsBepInEx, '")]%0a[BepInDependency("')")]</HardDependencyAttributesString>
+            <SoftDependencyAttributesString Condition="'@(SoftDependencyIdsBepInEx)' != ''">[BepInDependency("@(SoftDependencyIdsBepInEx, '", BepInDependency.DependencyFlags.SoftDependency)]%0a[BepInDependency("')", BepInDependency.DependencyFlags.SoftDependency)]</SoftDependencyAttributesString>
+        </PropertyGroup>
+
+        <WriteLinesToFile
+            File="$(IntermediateOutputPath)Plugin.Info.g.cs"
+            Lines="$([System.IO.File]::ReadAllText('Plugin.Info.cs.in')
+                    .Replace('#ROOT_NAMESPACE#', '$(RootNamespace)')
+                    .Replace('#ID#', '$(ModId)')
+                    .Replace('#NAME#', '$(ModName)')
+                    .Replace('#VERSION#', '$(ModVersion)')
+                    .Replace('^HARD_DEPENDENCY_ATTRIBUTES^', '$(HardDependencyAttributesString)')
+                    .Replace('^SOFT_DEPENDENCY_ATTRIBUTES^', '$(SoftDependencyAttributesString)')
+                )"
+            Overwrite="true"
+        />
+
+        <WriteLinesToFile
+            File="$(IntermediateOutputPath)ExtraInfo.g.cs"
+            Lines="$([System.IO.File]::ReadAllText('ExtraInfo.cs.in')
+                    .Replace('#ROOT_NAMESPACE#', '$(RootNamespace)')
+                    .Replace('^CONST_MEMBERS^', '$(ConstMembersString)')
+                )"
+            Overwrite="true"
+        />
+
+        <WriteLinesToFile
+            File="$(SolutionDir)dist/modinfo.json"
+            Lines="$([System.IO.File]::ReadAllText('modinfo.json.in')
+                    .Replace('#ID#', '$(ModId)')
+                    .Replace('#NAME#', '$(ModName)')
+                    .Replace('#VERSION#', '$(ModVersion)')
+                    .Replace('#HIDE_VERSION#', '$(ModHideVersion)')
+                    .Replace('#TARGET_GAME_VERSION#', '$(ModTargetGameVersion)')
+                    .Replace('#AUTHORS#', '$(ModAuthors)')
+                    .Replace('#DESCRIPTION#', '$(ModDescription)')
+                    .Replace('#YOUTUBE_TRAILER_ID#', '$(ModYoutubeTrailerId)')
+                    .Replace('#REQUIREMENTS#', '$(RequirementsString)')
+                    .Replace('#REQUIREMENT_NAMES#', '$(RequirementNames)')
+                    .Replace('#TAGS#', '$(TagsString)')
+                    .Replace('#PRIORITIES#', '$(PrioritiesString)')
+                    .Replace('#CHECKSUM_OVERRIDE_VERSION#', '$(ModChecksumOverrideVersion)')
+                    .Replace('[  ]', '[]')
+                )"
+            Overwrite="true"
+        />
+
+        <ItemGroup>
+            <Compile Include="$(IntermediateOutputPath)Plugin.Info.g.cs"/>
+            <Compile Include="$(IntermediateOutputPath)ExtraInfo.g.cs"/>
+            <FileWrites Include="$(IntermediateOutputPath)Plugin.Info.g.cs"/>
+            <FileWrites Include="$(IntermediateOutputPath)ExtraInfo.g.s"/>
+            <FileWrites Include="$(SolutionDir)dist/modinfo.json"/>
+        </ItemGroup>
+    </Target>
+</Project>

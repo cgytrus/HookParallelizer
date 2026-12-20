@@ -1,0 +1,10 @@
+<Project>
+    <ItemGroup>
+        <Reference Include="$(SolutionDir)lib/*.dll" Private="false" Publicize="true" Strip="true"/>
+        <Reference Include="$(SolutionDir)lib/stripped/*.dll" Private="false"/>
+    </ItemGroup>
+
+    <Target Name="CopyPublicizedAssemblies" AfterTargets="Publicize">
+        <Copy SourceFiles="@(_PublicizedReferences)" DestinationFolder="$(SolutionDir)lib/stripped"/>
+    </Target>
+</Project>

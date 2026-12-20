@@ -1,0 +1,6 @@
+namespace #ROOT_NAMESPACE#;
+
+public static partial class ExtraInfo
+{
+    ^CONST_MEMBERS^
+}

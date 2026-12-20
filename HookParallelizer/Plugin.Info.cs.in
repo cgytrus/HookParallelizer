@@ -1,0 +1,15 @@
+using BepInEx;
+
+namespace #ROOT_NAMESPACE#;
+
+^HARD_DEPENDENCY_ATTRIBUTES^
+^SOFT_DEPENDENCY_ATTRIBUTES^
+// bepinex sorts mods by guid and - and . are the earliest characters in ascii so start our guid with them
+[BepInPlugin("--._.-_-.--_..._.--._.-._.._-_._" + Id, Name, Version)]
+public sealed partial class Plugin
+{
+    public const string
+        Id = "#ID#",
+        Name = "#NAME#",
+        Version = "#VERSION#";
+}
