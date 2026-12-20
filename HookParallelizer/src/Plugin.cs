@@ -200,9 +200,6 @@ public sealed partial class Plugin : BaseUnityPlugin {
 
             nint target = _targetMethod.GetNativeStart();
 
-            //if (method.GetID() == "System.Void RainWorld::OnModsInit()")
-            //    Debugger.Break();
-
             _detour = DetourHelper.Native.MemAlloc((uint)_template.Length);
             Marshal.Copy(_template, 0, _detour, _template.Length);
 
@@ -287,11 +284,6 @@ public sealed partial class Plugin : BaseUnityPlugin {
     }
 
     private static void On_Hook_ctor(Hook self, MethodBase from, MethodInfo to, object target, ref HookConfig config) {
-        // TODO: why it no woke
-        if (from.GetID() == "System.Void RainWorld::OnModsInit()") {
-            new PendingHook(self, from, to, target, config).InvokeCtor();
-            return;
-        }
         //LogDebug($"adding hook from {from.GetID()} to {to.GetID()}");
         AddPendingDetour(new PendingHook(self, from, to, target, config));
     }
