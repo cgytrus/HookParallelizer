@@ -17,6 +17,7 @@ namespace HookParallelizer;
 public sealed partial class Plugin : BaseUnityPlugin {
     private static Plugin _instance = null!;
 
+    // ReSharper disable once CollectionNeverQueried.Local
     private static readonly Stack<IDetour> _tempHooks = [ ];
 
     private static readonly ConcurrentBag<MethodBase> _methodsWithDetours = [ ];
@@ -58,6 +59,7 @@ public sealed partial class Plugin : BaseUnityPlugin {
 
             _notifyDetours.WaitOne();
         }
+        // ReSharper disable once FunctionNeverReturns
     }
 
     private static void ApplyPendingDetoursFor(MethodBase target, bool deferDummyDisposal) {
@@ -128,8 +130,7 @@ public sealed partial class Plugin : BaseUnityPlugin {
                 LogError("couldnt find placeholder in dummy detour template!!! shit will break!!!!");
             }
             else {
-                string offsets = string.Join(", ", _templateSelfDetourOffsets.Select(x => x.ToString("x")));
-                LogDebug($"dummy detour placeholder offsets: {offsets}");
+                LogDebug($"dummy detour placeholder offsets: {string.Join(", ", _templateSelfDetourOffsets.Select(x => x.ToString("x")))}");
             }
         }
 
@@ -234,12 +235,6 @@ public sealed partial class Plugin : BaseUnityPlugin {
         // until HookParallelizer is disposed of
         _tempHooks.Push(PendingILHook.HookCtor(On_ILHook_ctor));
         _tempHooks.Push(PendingHook.HookCtor(On_Hook_ctor));
-    }
-
-    private static void StopCollection() {
-        LogDebug("stopping hook collection");
-        while (_tempHooks.Count > 0)
-            _tempHooks.Pop().Dispose();
     }
 
     private static void On_ILHook_ctor(
@@ -385,6 +380,7 @@ public sealed partial class Plugin : BaseUnityPlugin {
         }
     }
 
+    // ReSharper disable UnusedMember.Local
     private static void LogError(object data) {
         _instance.Logger.LogError(data);
     }
@@ -401,4 +397,5 @@ public sealed partial class Plugin : BaseUnityPlugin {
     private static void LogDebug(object data) {
         _instance.Logger.LogDebug(data);
     }
+    // ReSharper restore UnusedMember.Local
 }
