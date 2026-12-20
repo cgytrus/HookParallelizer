@@ -30,22 +30,6 @@ public sealed partial class Plugin : BaseUnityPlugin {
     private Plugin() {
         _instance = this;
 
-        Stopwatch stopwatch = new();
-
-        DetourContext context = new() { After = [ "*" ] };
-        using (context) {
-            On.ProcessManager.InitSoundLoader += (orig, self) => {
-                orig(self);
-                LogInfo($"collecting took {stopwatch.Elapsed}");
-                stopwatch.Restart();
-                WaitForHooks();
-                stopwatch.Stop();
-                LogInfo($"waiting took {stopwatch.Elapsed}");
-            };
-        }
-
-        stopwatch.Restart();
-
         StartCollection();
 
         int threadCount = Math.Max(Environment.ProcessorCount - 2, 1);
@@ -56,11 +40,6 @@ public sealed partial class Plugin : BaseUnityPlugin {
             };
             thread.Start();
         }
-    }
-
-    private static void WaitForHooks() {
-        while (_methodDetours.Count > 0)
-            _notifyWaitForHooks.WaitOne();
     }
 
     private static void HookApplicationThread() {
