@@ -15,29 +15,34 @@ using MonoMod.Utils;
 namespace HookParallelizer;
 
 public sealed partial class Plugin : BaseUnityPlugin {
-    private static Plugin _instance = null!;
-
-    // ReSharper disable once CollectionNeverQueried.Local
-    private static readonly Stack<IDetour> _tempHooks = [ ];
-
-    private static readonly ConcurrentBag<MethodBase> _methodsWithDetours = [ ];
-    private static readonly ConcurrentDictionary<MethodBase, (List<IPendingDetour> pending, DummyDetour dummy)> _methodDetours = [ ];
-    private static readonly ConcurrentDictionary<IDetour, IPendingDetour> _detourToPendingDetour = [ ];
+    private static readonly ConcurrentBag<MethodBase> _havePendingAdditions = [ ];
+    private static readonly ConcurrentDictionary<MethodBase, (List<IPendingDetour> pending, DummyDetour dummy)> _pendingAdditions = [ ];
+    private static readonly ConcurrentDictionary<IDetour, byte> _pendingRemovals = [ ];
     private static readonly ConcurrentBag<DummyDetour> _deferredDummyDisposals = [ ];
 
     private static readonly EventWaitHandle _notifyWaitForHooks = new(true, EventResetMode.AutoReset);
     private static readonly EventWaitHandle _notifyDetours = new(true, EventResetMode.AutoReset);
 
     private Plugin() {
-        _instance = this;
+        Log.source = Logger;
 
-        StartCollection();
+        Log.Info("Starting hook collection");
+
+        _ = new Hook(typeof(ILHook).GetMethod("Dispose"), On_ILHook_Dispose);
+        _ = new Hook(typeof(Hook).GetMethod("Dispose"), On_Hook_Dispose);
+
+        // this will prevent the hooks from getting added and just add them to _pendingHooks instead
+        // these should go IN THIS ORDER SPECIFICALLY. do NOT change the order.
+        // also be careful with them, since they dont call orig, callers should not try to access anything in them
+        // until HookParallelizer is disposed of
+        _ = PendingILHook.HookCtor(On_ILHook_ctor);
+        _ = PendingHook.HookCtor(On_Hook_ctor);
 
         int threadCount = Math.Max(Environment.ProcessorCount - 2, 1);
-        LogInfo($"starting {threadCount} hook application threads");
+        Log.Info($"Starting {threadCount} hooking threads");
         for (int i = 0; i < threadCount; i++) {
             Thread thread = new(HookApplicationThread) {
-                Name = $"hook application thread {i}"
+                Name = $"Hooking {i}"
             };
             thread.Start();
         }
@@ -45,8 +50,8 @@ public sealed partial class Plugin : BaseUnityPlugin {
 
     private static void HookApplicationThread() {
         while (true) {
-            if (_methodsWithDetours.TryTake(out MethodBase method)) {
-                ApplyPendingDetoursFor(method, false);
+            if (_havePendingAdditions.TryTake(out MethodBase method)) {
+                ApplyPendingDetoursFor(method);
                 continue;
             }
 
@@ -62,22 +67,26 @@ public sealed partial class Plugin : BaseUnityPlugin {
         // ReSharper disable once FunctionNeverReturns
     }
 
-    private static void ApplyPendingDetoursFor(MethodBase target, bool deferDummyDisposal) {
-        LogDebug($"applying pending detours for {target.GetID()}");
+    private static void ApplyPendingDetoursFor(MethodBase target) {
+        Log.Info($"applying pending detours for {target.GetID()}");
+        using Log.Nest nest = new();
         lock (target) {
-            if (!_methodDetours.TryRemove(target, out (List<IPendingDetour>, DummyDetour) detours))
+            if (!_pendingAdditions.TryRemove(target, out (List<IPendingDetour>, DummyDetour) detours))
                 return;
             (List<IPendingDetour> pending, DummyDetour dummy) = detours;
 
-            if (deferDummyDisposal) {
-                _deferredDummyDisposals.Add(dummy);
-            }
-            else {
-                dummy.Dispose();
-            }
+            dummy.Undo();
+            _deferredDummyDisposals.Add(dummy);
 
-            foreach (IPendingDetour detour in pending)
-                detour.InvokeCtor();
+            foreach (IPendingDetour detour in pending) {
+                lock (detour.detour) {
+                    if (_pendingRemovals.TryRemove(detour.detour, out _)) {
+                        Log.Debug("skipping removed detour");
+                        continue;
+                    }
+                    detour.InvokeCtor();
+                }
+            }
         }
     }
 
@@ -86,7 +95,7 @@ public sealed partial class Plugin : BaseUnityPlugin {
         private const int MaxNativeDetourPatchLength = 14; // on x86
 
         private static readonly byte[] _template;
-        private static readonly List<int> _templateSelfDetourOffsets = [ ];
+        private static readonly List<int> _templatePlaceholderOffsets = [ ];
 
         [DllImport("mono-2.0-bdwgc", CallingConvention = CallingConvention.Cdecl)]
         private static extern nint mono_domain_get();
@@ -110,7 +119,7 @@ public sealed partial class Plugin : BaseUnityPlugin {
             nint templateStart = template.GetNativeStart();
             nint templateJitInfo = mono_jit_info_table_find(mono_domain_get(), templateStart);
             int templateSize = mono_jit_info_get_code_size(templateJitInfo);
-            LogDebug($"orig dummy detour template: {templateStart.ToString("x")} + {templateSize:x}");
+            Log.Debug($"orig dummy detour template: {templateStart.ToString("x")} + {templateSize:x}");
 
             // the ret instruction at the end will be replaced with a jump which takes more space
             // so increase the template size a bit
@@ -122,37 +131,32 @@ public sealed partial class Plugin : BaseUnityPlugin {
                 unsafe {
                     fixed (byte* x = &_template[i]) {
                         if (*(ulong*)x == Placeholder)
-                            _templateSelfDetourOffsets.Add(i);
+                            _templatePlaceholderOffsets.Add(i);
                     }
                 }
             }
-            if (_templateSelfDetourOffsets.Count == 0) {
-                LogError("couldnt find placeholder in dummy detour template!!! shit will break!!!!");
+            if (_templatePlaceholderOffsets.Count == 0) {
+                Log.Error("couldnt find placeholder in dummy detour template!!! shit will break!!!!");
             }
             else {
-                LogDebug($"dummy detour placeholder offsets: {string.Join(", ", _templateSelfDetourOffsets.Select(x => x.ToString("x")))}");
+                Log.Debug($"dummy detour placeholder offsets: {string.Join(", ", _templatePlaceholderOffsets.Select(x => x.ToString("x")))}");
             }
         }
 
         // setting breakpoints inside here causes mono to freak out and crash. do not!
         private static void DummyDetourTemplate(ulong p0, ulong p1, ulong p2, ulong p3) {
-            GCHandle selfDetourHandle = GCHandle.FromIntPtr((nint)Placeholder);
+            Log.Info($"called method with pending hooks: dummy ptr {Placeholder:x}");
+            using Log.Nest _ = new();
+
             // c-style cast generates too complicated asm
-            NativeDetour selfDetour = (selfDetourHandle.Target as NativeDetour)!;
-            selfDetourHandle.Free();
+            MethodBase target = (GCHandle.FromIntPtr((nint)Placeholder).Target as MethodBase)!;
 
-            MethodBase target = selfDetour.Method;
+            //Log.Info($"called method with pending hooks: {target.GetID()}");
+            Log.Info($"{target.GetID()}");
 
-            LogInfo("called hooked method while hook parallelizer is active, applying some hooks early");
-            LogInfo($"   {target.GetID()}");
-
-            // undo dummy detour
-            LogDebug("   undoing dummy detour");
-            selfDetour.Dispose();
-
-            ApplyPendingDetoursFor(target, true);
-
-            LogDebug($"   register args: {p0:x8} {p1:x8} {p2:x8} {p3:x8}");
+            ApplyPendingDetoursFor(target);
+// TODO: safe transfer NativeDetour
+            Log.Debug($"register args: {p0:x8} {p1:x8} {p2:x8} {p3:x8}");
 
             // make sure the 4 parameters that are stored in registers get set in the registers
             // we do this by calling an empty method with 4 parameters
@@ -166,17 +170,19 @@ public sealed partial class Plugin : BaseUnityPlugin {
         private readonly MethodBase _targetMethod;
         private nint _detour;
         private NativeDetour? _selfDetour;
-        private ulong _selfDetourHandle;
+        private GCHandle _targetHandle;
 
         public DummyDetour(MethodBase method) {
-            //LogDebug($"creating dummy detour @ {method.GetID()}");
+            //Log.Debug($"creating dummy detour @ {method.GetID()}");
+            using Log.Nest _ = new();
 
             _targetMethod = method.Pin();
             Apply();
         }
 
         private void Apply() {
-            //LogDebug($"applying dummy detour @ {_targetMethod.GetID()}");
+            Log.Debug($"applying dummy detour @ {_targetMethod.GetID()}");
+            using Log.Nest _ = new();
 
             nint target = _targetMethod.GetNativeStart();
 
@@ -192,49 +198,41 @@ public sealed partial class Plugin : BaseUnityPlugin {
             NativeDetourData temp = DetourHelper.Native.Create(lastInstructionOffset, target);
             DetourHelper.Native.Apply(temp);
 
-            // replace placeholder with pointer to self detour
-            GCHandle selfDetourHandle = GCHandle.Alloc(_selfDetour);
-            _selfDetourHandle = (ulong)GCHandle.ToIntPtr(selfDetourHandle);
+            // replace placeholder with pointer to self method
+            _targetHandle = GCHandle.Alloc(_targetMethod);
             unsafe {
-                foreach (int offset in _templateSelfDetourOffsets)
-                    *(ulong*)(_detour + offset) = _selfDetourHandle;
+                foreach (int offset in _templatePlaceholderOffsets)
+                    *(ulong*)(_detour + offset) = (ulong)GCHandle.ToIntPtr(_targetHandle);
             }
 
             DetourHelper.Native.MakeExecutable(_detour, (uint)_template.Length);
             DetourHelper.Native.FlushICache(temp);
             DetourHelper.Native.Free(temp);
 
-            //LogDebug($"   {target.ToString("x")} > {_detour.ToString("x")} + {_template.Length:x}");
+            //Log.Debug($"{target.ToString("x")} > {_detour.ToString("x")} + {_template.Length:x}");
+        }
+
+        public void Undo() {
+            if (_selfDetour is not { IsValid: true })
+                return;
+            Log.Debug($"undoing dummy detour @ {_targetMethod.GetID()}");
+            _selfDetour.Dispose();
+            _selfDetour = null;
         }
 
         public void Dispose() {
-            _targetMethod.Unpin();
+            Log.Debug($"disposing dummy detour @ {_targetMethod.GetID()}");
+            using Log.Nest _ = new();
+            lock (_targetMethod) {
+                Undo();
 
-            if (_detour != 0)
-                DetourHelper.Native.MemFree(_detour);
+                _targetMethod.Unpin();
+                _targetHandle.Free();
 
-            // if self detour isnt freed, assume its gchandle isnt freed either
-            if (_selfDetour is not { IsValid: true })
-                return;
-            GCHandle selfDetourHandle = GCHandle.FromIntPtr((nint)_selfDetourHandle);
-            if (selfDetourHandle.IsAllocated)
-                selfDetourHandle.Free();
-            _selfDetour.Dispose();
+                if (_detour != 0)
+                    DetourHelper.Native.MemFree(_detour);
+            }
         }
-    }
-
-    private static void StartCollection() {
-        LogDebug("starting hook collection");
-
-        _tempHooks.Push(new Hook(typeof(ILHook).GetMethod("Dispose"), On_ILHook_Dispose));
-        _tempHooks.Push(new Hook(typeof(Hook).GetMethod("Dispose"), On_Hook_Dispose));
-
-        // this will prevent the hooks from getting added and just add them to _pendingHooks instead
-        // these should go IN THIS ORDER SPECIFICALLY. do NOT change the order.
-        // also be careful with them, since they dont call orig, callers should not try to access anything in them
-        // until HookParallelizer is disposed of
-        _tempHooks.Push(PendingILHook.HookCtor(On_ILHook_ctor));
-        _tempHooks.Push(PendingHook.HookCtor(On_Hook_ctor));
     }
 
     private static void On_ILHook_ctor(
@@ -243,159 +241,67 @@ public sealed partial class Plugin : BaseUnityPlugin {
         ILContext.Manipulator manipulator,
         ref ILHookConfig config
     ) {
-        //LogDebug($"adding il hook from {from.GetID()} to {manipulator.Method.GetID()}");
+        Log.Debug($"adding il hook from {from.GetID()} to {manipulator.Method.GetID()}");
+        using Log.Nest _ = new();
         AddPendingDetour(new PendingILHook(self, from, manipulator, config));
     }
 
     private static void On_ILHook_Dispose(Action<ILHook> orig, ILHook self) {
-        if (self.IsValid) {
-            //LogDebug($"removing il hook from {self.Method.GetID()}");
-            orig(self);
-        }
-        else {
-            RemovePendingDetour(self);
+        lock (self) {
+            if (self.Method is not null) {
+                Log.Debug($"removing il hook from {self.Method.GetID()}");
+                using Log.Nest _ = new();
+                orig(self);
+            }
+            else {
+                Log.Debug("removing hook");
+                using Log.Nest _ = new();
+                Log.Debug("adding pending removal");
+                _pendingRemovals.TryAdd(self, 0);
+            }
         }
     }
 
     private static void On_Hook_ctor(Hook self, MethodBase from, MethodInfo to, object target, ref HookConfig config) {
-        //LogDebug($"adding hook from {from.GetID()} to {to.GetID()}");
+        Log.Debug($"adding hook from {from.GetID()} to {to.GetID()}");
+        using Log.Nest _ = new();
         AddPendingDetour(new PendingHook(self, from, to, target, config));
     }
 
     private static void On_Hook_Dispose(Action<Hook> orig, Hook self) {
-        if (self.Detour is not null) {
-            //LogDebug($"removing hook from {self.Method.GetID()}");
-            orig(self);
-        }
-        else {
-            RemovePendingDetour(self);
+        lock (self) {
+            if (self.Method is not null) {
+                Log.Debug($"removing hook from {self.Method.GetID()}");
+                using Log.Nest _ = new();
+                orig(self);
+            }
+            else {
+                Log.Debug("removing hook");
+                using Log.Nest _ = new();
+                Log.Debug("adding pending removal");
+                _pendingRemovals.TryAdd(self, 0);
+            }
         }
     }
 
     private static void AddPendingDetour(IPendingDetour detour) {
-        //LogDebug($"adding pending detour to {detour.method.GetID()}");
+        Log.Debug($"adding pending detour to {detour.method.GetID()}");
+        using Log.Nest _ = new();
         lock (detour.method) {
-            _detourToPendingDetour[detour.detour] = detour;
-            if (_methodDetours.TryGetValue(detour.method, out (List<IPendingDetour> pending, DummyDetour) detours)) {
+            //lock (detour.detour) {
+            //    if (_pendingRemovals.TryRemove(detour.detour, out _)) {
+            //        Log.Debug("removed pending removal");
+            //        return;
+            //    }
+            //}
+            if (_pendingAdditions.TryGetValue(detour.method, out (List<IPendingDetour> pending, DummyDetour) detours)) {
                 detours.pending.Add(detour);
             }
             else {
-                _methodDetours[detour.method] = ([ detour ], new DummyDetour(detour.method));
-                _methodsWithDetours.Add(detour.method);
+                _pendingAdditions[detour.method] = ([ detour ], new DummyDetour(detour.method));
+                _havePendingAdditions.Add(detour.method);
                 _notifyDetours.Set();
             }
         }
     }
-
-    private static void RemovePendingDetour(IDetour detour) {
-        if (!_detourToPendingDetour.TryRemove(detour, out IPendingDetour pending))
-            return;
-        //LogDebug($"removing pending detour from {pending.method.GetID()}");
-        lock (pending.method) {
-            (List<IPendingDetour> pending, DummyDetour dummy) detours = _methodDetours[pending.method];
-            detours.pending.Remove(pending);
-            if (detours.pending.Count != 0)
-                return;
-            _methodDetours.TryRemove(pending.method, out _);
-            detours.dummy.Dispose();
-        }
-    }
-
-    private interface IPendingDetour {
-        public IDetour detour { get; }
-        public MethodBase method { get; }
-
-        public void InvokeCtor();
-    }
-
-    // ReSharper disable once CapturedPrimaryConstructorParameterIsMutable
-    private class PendingHook(Hook hook, MethodBase from, MethodInfo to, object? target, HookConfig config)
-        : IPendingDetour {
-        private delegate void Ctor(Hook self, MethodBase from, MethodInfo to, object? target, ref HookConfig config);
-
-        private static readonly ConstructorInfo _ctorInfo =
-            typeof(Hook).GetConstructor(
-                [ typeof(MethodBase), typeof(MethodInfo), typeof(object), typeof(HookConfig).MakeByRefType() ]
-            )!;
-
-        private static readonly Ctor _ctor = _ctorInfo.CreateDelegate<Ctor>();
-
-        private static Hook? _ctorHook;
-        private static Ctor? _ctorTrampoline;
-
-        public IDetour detour => hook;
-        public MethodBase method => from;
-
-        public void InvokeCtor() {
-            //LogDebug($"   invoking hook ctor to {to.GetID()}");
-            Ctor ctor = _ctorHook is { IsValid: true, IsApplied: true } && _ctorTrampoline is not null
-                ? _ctorTrampoline : _ctor;
-            ctor(hook, from, to, target, ref config);
-        }
-
-        public static Hook HookCtor(Delegate detour) {
-            if (_ctorHook is { IsValid: true, IsApplied: true })
-                throw new InvalidOperationException();
-            _ctorHook?.Dispose();
-            _ctorHook = new Hook(_ctorInfo, detour);
-            _ctorTrampoline = _ctorHook.GenerateTrampoline<Ctor>();
-            return _ctorHook;
-        }
-    }
-
-    // ReSharper disable once CapturedPrimaryConstructorParameterIsMutable
-    private class PendingILHook(ILHook hook, MethodBase from, ILContext.Manipulator manipulator, ILHookConfig config)
-        : IPendingDetour {
-        private static readonly ConstructorInfo _ctorInfo =
-            typeof(ILHook).GetConstructor(
-                [ typeof(MethodBase), typeof(ILContext.Manipulator), typeof(ILHookConfig).MakeByRefType() ]
-            )!;
-
-        private delegate void Ctor(
-            ILHook self, MethodBase from, ILContext.Manipulator manipulator, ref ILHookConfig config
-        );
-
-        private static readonly Ctor _ctor = _ctorInfo.CreateDelegate<Ctor>();
-
-        private static Hook? _ctorHook;
-        private static Ctor? _ctorTrampoline;
-
-        public IDetour detour => hook;
-        public MethodBase method => from;
-
-        public void InvokeCtor() {
-            //LogDebug($"   invoking il hook ctor to {manipulator.Method.GetID()}");
-            Ctor ctor = _ctorHook is { IsValid: true, IsApplied: true } && _ctorTrampoline is not null
-                ? _ctorTrampoline : _ctor;
-            ctor(hook, from, manipulator, ref config);
-        }
-
-        public static Hook HookCtor(Delegate detour) {
-            if (_ctorHook is { IsValid: true, IsApplied: true })
-                throw new InvalidOperationException();
-            _ctorHook?.Dispose();
-            _ctorHook = new Hook(_ctorInfo, detour);
-            _ctorTrampoline = _ctorHook.GenerateTrampoline<Ctor>();
-            return _ctorHook;
-        }
-    }
-
-    // ReSharper disable UnusedMember.Local
-    private static void LogError(object data) {
-        _instance.Logger.LogError(data);
-    }
-
-    private static void LogWarning(object data) {
-        _instance.Logger.LogWarning(data);
-    }
-
-    private static void LogInfo(object data) {
-        _instance.Logger.LogInfo(data);
-    }
-
-    [Conditional("DEBUG")]
-    private static void LogDebug(object data) {
-        _instance.Logger.LogDebug(data);
-    }
-    // ReSharper restore UnusedMember.Local
 }
