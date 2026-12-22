@@ -4,27 +4,94 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.Linq;
 using System.Reflection;
-using System.Runtime.InteropServices;
+using System.Runtime.CompilerServices;
 using System.Threading;
 using BepInEx;
 using HarmonyLib;
 using MonoMod.Cil;
 using MonoMod.RuntimeDetour;
+using MonoMod.RuntimeDetour.Platforms;
 using MonoMod.Utils;
 
 namespace HookParallelizer;
 
 public sealed partial class Plugin : BaseUnityPlugin {
     private static readonly ConcurrentBag<MethodBase> _havePendingAdditions = [ ];
-    private static readonly ConcurrentDictionary<MethodBase, (List<IPendingDetour> pending, DummyDetour dummy)> _pendingAdditions = [ ];
+    private static readonly ConcurrentDictionary<MethodBase, (List<IPendingDetour> pending, NativeDetourManager dummy)> _pendingAdditions = [ ];
     private static readonly ConcurrentDictionary<IDetour, byte> _pendingRemovals = [ ];
-    private static readonly ConcurrentBag<DummyDetour> _deferredDummyDisposals = [ ];
+    private static readonly ConcurrentBag<NativeDetourManager> _deferredDummyDisposals = [ ];
 
     private static readonly EventWaitHandle _notifyWaitForHooks = new(true, EventResetMode.AutoReset);
     private static readonly EventWaitHandle _notifyDetours = new(true, EventResetMode.AutoReset);
 
+    private static readonly ConcurrentDictionary<nint, uint> _stupid = [ ];
+
+    public static void CheckWrite(nint start, uint size) {
+        long end = start + size - 1;
+
+        if (!_stupid.Keys.Select(x => (long)x).Any(x => x <= start)) {
+            Log.Error("write after free!!!!!!!");
+            Log.Error("allocated: none");
+            Log.Error($"written: {start.ToString("x")}-{end:x}");
+            Debugger.Break();
+            return;
+        }
+
+        long allocatedStart = _stupid.Keys.Select(x => (long)x).Where(x => x <= start).Max();
+        uint allocatedSize = _stupid[(nint)allocatedStart];
+        long allocatedEnd = allocatedStart + allocatedSize - 1;
+
+        if (end <= allocatedEnd)
+            return;
+        Log.Error("write after free!!!!!!!");
+        Log.Error($"allocated: {allocatedStart:x}-{allocatedEnd:x}");
+        Log.Error($"written: {start.ToString("x")}-{end:x}");
+        Debugger.Break();
+    }
+
+    private delegate uint TryMemAllocScratchCloseTo(DetourRuntimeILPlatform self, IntPtr target, out IntPtr ptr, int size);
+    private delegate void Write1(IntPtr to, ref int offs, byte value);
+    private delegate void Write2(IntPtr to, ref int offs, ushort value);
+    private delegate void Write4(IntPtr to, ref int offs, uint value);
+    private delegate void Write8(IntPtr to, ref int offs, ulong value);
+
     private Plugin() {
-        Log.source = Logger;
+        Log.Setup(Logger);
+
+        //_ = new Hook(
+        //    AccessTools.Method(typeof(DetourNativeX86Platform), nameof(DetourNativeX86Platform.MemAlloc)),
+        //    On_MemAlloc
+        //);
+        //_ = new Hook(
+        //    AccessTools.Method(typeof(DetourNativeX86Platform), nameof(DetourNativeX86Platform.MemFree)),
+        //    On_MemFree
+        //);
+        //_ = new Hook(
+        //    AccessTools.Method(typeof(DetourNativeX86Platform), nameof(DetourNativeX86Platform.Copy)),
+        //    On_Copy
+        //);
+        //_ = new Hook(
+        //    AccessTools.Method(typeof(DetourRuntimeILPlatform), nameof(DetourRuntimeILPlatform.TryMemAllocScratchCloseTo)),
+        //    On_TryMemAllocScratchCloseTo
+        //);
+        //_ = new Hook(
+        //    AccessTools.Method(typeof(DetourHelper), nameof(DetourHelper.Write), [ typeof(IntPtr), typeof(int).MakeByRefType(), typeof(byte) ]),
+        //    On_DetourHelper_Write1
+        //);
+        //_ = new Hook(
+        //    AccessTools.Method(typeof(DetourHelper), nameof(DetourHelper.Write), [ typeof(IntPtr), typeof(int).MakeByRefType(), typeof(ushort) ]),
+        //    On_DetourHelper_Write2
+        //);
+        //_ = new Hook(
+        //    AccessTools.Method(typeof(DetourHelper), nameof(DetourHelper.Write), [ typeof(IntPtr), typeof(int).MakeByRefType(), typeof(uint) ]),
+        //    On_DetourHelper_Write4
+        //);
+        //_ = new Hook(
+        //    AccessTools.Method(typeof(DetourHelper), nameof(DetourHelper.Write), [ typeof(IntPtr), typeof(int).MakeByRefType(), typeof(ulong) ]),
+        //    On_DetourHelper_Write8
+        //);
+
+        RuntimeHelpers.RunClassConstructor(typeof(NativeDetourManager).TypeHandle);
 
         Log.Info("Starting hook collection");
 
@@ -42,196 +109,155 @@ public sealed partial class Plugin : BaseUnityPlugin {
         Log.Info($"Starting {threadCount} hooking threads");
         for (int i = 0; i < threadCount; i++) {
             Thread thread = new(HookApplicationThread) {
-                Name = $"Hooking {i}"
+                Name = $"Hooking Thread {i + 1}"
             };
             thread.Start();
         }
+        //Thread thread = new(() => {
+        //    while (true) {
+        //        if (_havePendingAdditions.TryTake(out MethodBase method)) {
+        //            lock (method) {
+        //                ApplyPendingDetoursFor(method);
+        //            }
+        //            continue;
+        //        }
+
+        //        _notifyDetours.WaitOne();
+        //    }
+        //}) {
+        //    Name = "Hooking Thread"
+        //};
+        //thread.Start();
+
+        //thread = new Thread(() => {
+        //    while (true) {
+        //        if (_deferredDummyDisposals.TryTake(out NativeDetourManager dummyDetour)) {
+        //            dummyDetour.Dispose();
+        //            continue;
+        //        }
+
+        //        _notifyDetours.WaitOne();
+        //    }
+        //}) {
+        //    Name = "Disposing Thread"
+        //};
+        //thread.Start();
+    }
+
+    private static IntPtr On_MemAlloc(Func<DetourNativeX86Platform, uint, IntPtr> orig, DetourNativeX86Platform self, uint size) {
+        IntPtr ptr = orig(self, size);
+        _stupid.TryAdd(ptr, size);
+        Log.Info($"alloc: {ptr.ToString("x")}-{(nint)ptr + size - 1:x}");
+        return ptr;
+    }
+
+    private static void On_MemFree(Action<DetourNativeX86Platform, IntPtr> orig, DetourNativeX86Platform self, IntPtr ptr) {
+        orig(self, ptr);
+        _stupid.TryRemove(ptr, out uint size);
+        Log.Info($"free: {ptr.ToString("x")}-{(nint)ptr + size - 1:x}");
+    }
+
+    private static void On_Copy(Action<DetourNativeX86Platform, IntPtr, IntPtr, byte> orig, DetourNativeX86Platform self, IntPtr src, IntPtr dst, byte type) {
+        switch (type) {
+            case 0:
+                _stupid[src] = 5;
+                CheckWrite(dst, 5);
+                break;
+            case 1:
+            case 3:
+                _stupid[src] = 6;
+                CheckWrite(dst, 6);
+                break;
+            case 2:
+                _stupid[src] = 14;
+                CheckWrite(dst, 14);
+                break;
+        }
+        orig(self, src, dst, type);
+    }
+
+    private static uint On_TryMemAllocScratchCloseTo(TryMemAllocScratchCloseTo orig, DetourRuntimeILPlatform self, IntPtr target, out IntPtr ptr, int size) {
+        uint safeSize = orig(self, target, out ptr, size);
+        if (ptr == (nint)0)
+            return safeSize;
+        _stupid.TryAdd(ptr, safeSize);
+        Log.Info($"alloc scratch: {ptr.ToString("x")}-{(nint)ptr + safeSize - 1:x}");
+        return safeSize;
+    }
+
+    private static void On_DetourHelper_Write8(Write8 orig, IntPtr to, ref int offs, ulong value) {
+        CheckWrite(to + offs, sizeof(ulong));
+        orig(to, ref offs, value);
+    }
+
+    private static void On_DetourHelper_Write4(Write4 orig, IntPtr to, ref int offs, uint value) {
+        CheckWrite(to + offs, sizeof(uint));
+        orig(to, ref offs, value);
+    }
+
+    private static void On_DetourHelper_Write2(Write2 orig, IntPtr to, ref int offs, ushort value) {
+        CheckWrite(to + offs, sizeof(ushort));
+        orig(to, ref offs, value);
+    }
+
+    private static void On_DetourHelper_Write1(Write1 orig, IntPtr to, ref int offs, byte value) {
+        CheckWrite(to + offs, sizeof(byte));
+        orig(to, ref offs, value);
     }
 
     private static void HookApplicationThread() {
         while (true) {
             if (_havePendingAdditions.TryTake(out MethodBase method)) {
-                ApplyPendingDetoursFor(method);
+                lock (method) {
+                    ApplyPendingDetoursFor(method);
+                }
                 continue;
             }
 
-            _notifyWaitForHooks.Set();
+            //_notifyWaitForHooks.Set();
 
-            if (_deferredDummyDisposals.TryTake(out DummyDetour dummyDetour)) {
-                dummyDetour.Dispose();
-                continue;
-            }
+            //if (_deferredDummyDisposals.TryTake(out NativeDetourManager dummyDetour)) {
+            //    dummyDetour.Dispose();
+            //    continue;
+            //}
 
-            _notifyDetours.WaitOne();
+            //_notifyDetours.WaitOne();
         }
         // ReSharper disable once FunctionNeverReturns
     }
 
-    private static void ApplyPendingDetoursFor(MethodBase target) {
-        Log.Info($"applying pending detours for {target.GetID()}");
-        using Log.Nest nest = new();
-        lock (target) {
-            if (!_pendingAdditions.TryRemove(target, out (List<IPendingDetour>, DummyDetour) detours))
-                return;
-            (List<IPendingDetour> pending, DummyDetour dummy) = detours;
+    internal static void ApplyPendingDetoursFor(MethodBase method) {
+        if (!_pendingAdditions.TryRemove(method, out (List<IPendingDetour>, NativeDetourManager) detours))
+            return;
+        (List<IPendingDetour> pending, NativeDetourManager dummy) = detours;
 
-            dummy.Undo();
-            _deferredDummyDisposals.Add(dummy);
+        Log.Debug($"applying pending detours for {method.GetID()}");
+        using Log.DebugNest nest = new();
 
-            foreach (IPendingDetour detour in pending) {
-                lock (detour.detour) {
-                    if (_pendingRemovals.TryRemove(detour.detour, out _)) {
-                        Log.Debug("skipping removed detour");
-                        continue;
-                    }
-                    detour.InvokeCtor();
+        foreach (IPendingDetour detour in pending) {
+            lock (detour.detour) {
+                if (_pendingRemovals.TryRemove(detour.detour, out _)) {
+                    Log.Debug("skipping removed detour");
+                    continue;
                 }
+                detour.InvokeCtor();
             }
         }
+
+        dummy.Done();
+        _deferredDummyDisposals.Add(dummy);
     }
 
-    private class DummyDetour : IDisposable {
-        private const ulong Placeholder = 0x7ff_ba115_deadbeef; // balls, dead beef
-        private const int MaxNativeDetourPatchLength = 14; // on x86
+    internal static void WaitForPendingDetoursFor(MethodBase method) {
+        Log.Info($"waiting for pending detours for {method.GetID()}");
+        using Log.Nest nest = new();
 
-        private static readonly byte[] _template;
-        private static readonly List<int> _templatePlaceholderOffsets = [ ];
-
-        [DllImport("mono-2.0-bdwgc", CallingConvention = CallingConvention.Cdecl)]
-        private static extern nint mono_domain_get();
-
-        [DllImport("mono-2.0-bdwgc", CallingConvention = CallingConvention.Cdecl)]
-        private static extern nint mono_jit_info_table_find(nint domain, nint addr);
-
-        [DllImport("mono-2.0-bdwgc", CallingConvention = CallingConvention.Cdecl)]
-        private static extern int mono_jit_info_get_code_size(nint ji);
-
-        static DummyDetour() {
-            MethodBase template = AccessTools.Method(typeof(DummyDetour), nameof(DummyDetourTemplate));
-
-#if DEBUG
-            // recompile template for simpler code in debug
-            using (DynamicMethodDefinition dmd = new(template)) {
-                template = dmd.Generate();
-            }
-#endif
-
-            nint templateStart = template.GetNativeStart();
-            nint templateJitInfo = mono_jit_info_table_find(mono_domain_get(), templateStart);
-            int templateSize = mono_jit_info_get_code_size(templateJitInfo);
-            Log.Debug($"orig dummy detour template: {templateStart.ToString("x")} + {templateSize:x}");
-
-            // the ret instruction at the end will be replaced with a jump which takes more space
-            // so increase the template size a bit
-            // subtract 1 because one byte (the ret instruction) will be replaced
-            _template = new byte[templateSize + MaxNativeDetourPatchLength - 1];
-            Marshal.Copy(templateStart, _template, 0, templateSize);
-
-            for (int i = 0; i <= templateSize - sizeof(ulong); i++) {
-                unsafe {
-                    fixed (byte* x = &_template[i]) {
-                        if (*(ulong*)x == Placeholder)
-                            _templatePlaceholderOffsets.Add(i);
-                    }
-                }
-            }
-            if (_templatePlaceholderOffsets.Count == 0) {
-                Log.Error("couldnt find placeholder in dummy detour template!!! shit will break!!!!");
-            }
-            else {
-                Log.Debug($"dummy detour placeholder offsets: {string.Join(", ", _templatePlaceholderOffsets.Select(x => x.ToString("x")))}");
-            }
+        while (_pendingAdditions.ContainsKey(method)) {
+            _notifyWaitForHooks.WaitOne();
         }
 
-        // setting breakpoints inside here causes mono to freak out and crash. do not!
-        private static void DummyDetourTemplate(ulong p0, ulong p1, ulong p2, ulong p3) {
-            Log.Info($"called method with pending hooks: dummy ptr {Placeholder:x}");
-            using Log.Nest _ = new();
-
-            // c-style cast generates too complicated asm
-            MethodBase target = (GCHandle.FromIntPtr((nint)Placeholder).Target as MethodBase)!;
-
-            //Log.Info($"called method with pending hooks: {target.GetID()}");
-            Log.Info($"{target.GetID()}");
-
-            ApplyPendingDetoursFor(target);
-// TODO: safe transfer NativeDetour
-            Log.Debug($"register args: {p0:x8} {p1:x8} {p2:x8} {p3:x8}");
-
-            // make sure the 4 parameters that are stored in registers get set in the registers
-            // we do this by calling an empty method with 4 parameters
-            DummyDetourPopArgs(p0, p1, p2, p3);
-        }
-
-        // ReSharper disable UnusedParameter.Local
-        private static void DummyDetourPopArgs(ulong p0, ulong p1, ulong p2, ulong p3) { }
-        // ReSharper restore UnusedParameter.Local
-
-        private readonly MethodBase _targetMethod;
-        private nint _detour;
-        private NativeDetour? _selfDetour;
-        private GCHandle _targetHandle;
-
-        public DummyDetour(MethodBase method) {
-            //Log.Debug($"creating dummy detour @ {method.GetID()}");
-            using Log.Nest _ = new();
-
-            _targetMethod = method.Pin();
-            Apply();
-        }
-
-        private void Apply() {
-            Log.Debug($"applying dummy detour @ {_targetMethod.GetID()}");
-            using Log.Nest _ = new();
-
-            nint target = _targetMethod.GetNativeStart();
-
-            _detour = DetourHelper.Native.MemAlloc((uint)_template.Length);
-            Marshal.Copy(_template, 0, _detour, _template.Length);
-
-            _selfDetour = new NativeDetour(
-                _targetMethod, target, _detour, new NativeDetourConfig { SkipILCopy = true }
-            );
-
-            // replace ret with a jump back to target
-            nint lastInstructionOffset = _detour + _template.Length - MaxNativeDetourPatchLength;
-            NativeDetourData temp = DetourHelper.Native.Create(lastInstructionOffset, target);
-            DetourHelper.Native.Apply(temp);
-
-            // replace placeholder with pointer to self method
-            _targetHandle = GCHandle.Alloc(_targetMethod);
-            unsafe {
-                foreach (int offset in _templatePlaceholderOffsets)
-                    *(ulong*)(_detour + offset) = (ulong)GCHandle.ToIntPtr(_targetHandle);
-            }
-
-            DetourHelper.Native.MakeExecutable(_detour, (uint)_template.Length);
-            DetourHelper.Native.FlushICache(temp);
-            DetourHelper.Native.Free(temp);
-
-            //Log.Debug($"{target.ToString("x")} > {_detour.ToString("x")} + {_template.Length:x}");
-        }
-
-        public void Undo() {
-            if (_selfDetour is not { IsValid: true })
-                return;
-            Log.Debug($"undoing dummy detour @ {_targetMethod.GetID()}");
-            _selfDetour.Dispose();
-            _selfDetour = null;
-        }
-
-        public void Dispose() {
-            Log.Debug($"disposing dummy detour @ {_targetMethod.GetID()}");
-            using Log.Nest _ = new();
-            lock (_targetMethod) {
-                Undo();
-
-                _targetMethod.Unpin();
-                _targetHandle.Free();
-
-                if (_detour != 0)
-                    DetourHelper.Native.MemFree(_detour);
-            }
+        lock (method) {
+            Log.Debug("released lock");
         }
     }
 
@@ -286,19 +312,19 @@ public sealed partial class Plugin : BaseUnityPlugin {
 
     private static void AddPendingDetour(IPendingDetour detour) {
         Log.Debug($"adding pending detour to {detour.method.GetID()}");
-        using Log.Nest _ = new();
+        using Log.Nest nest = new();
         lock (detour.method) {
-            //lock (detour.detour) {
-            //    if (_pendingRemovals.TryRemove(detour.detour, out _)) {
-            //        Log.Debug("removed pending removal");
-            //        return;
-            //    }
-            //}
-            if (_pendingAdditions.TryGetValue(detour.method, out (List<IPendingDetour> pending, DummyDetour) detours)) {
+            lock (detour.detour) {
+                if (_pendingRemovals.TryRemove(detour.detour, out _)) {
+                    Log.Debug("removed pending removal");
+                    return;
+                }
+            }
+            if (_pendingAdditions.TryGetValue(detour.method, out (List<IPendingDetour> pending, NativeDetourManager) detours)) {
                 detours.pending.Add(detour);
             }
             else {
-                _pendingAdditions[detour.method] = ([ detour ], new DummyDetour(detour.method));
+                _pendingAdditions[detour.method] = ([ detour ], new NativeDetourManager(detour.method));
                 _havePendingAdditions.Add(detour.method);
                 _notifyDetours.Set();
             }

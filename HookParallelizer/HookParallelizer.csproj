@@ -8,7 +8,7 @@
         <ModAuthors>cwonfig</ModAuthors>
         <ModDescription/>
         <ModYoutubeTrailerId/>
-        <ModChecksumOverrideVersion>false</ModChecksumOverrideVersion>
+        <ModChecksumOverrideVersion>true</ModChecksumOverrideVersion>
         <ModChecksumOverrideVersion Condition="'$(Configuration)' == 'Debug'">true</ModChecksumOverrideVersion>
     </PropertyGroup>
 

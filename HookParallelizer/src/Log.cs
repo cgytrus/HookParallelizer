@@ -11,26 +11,26 @@ namespace HookParallelizer;
 
 [PublicAPI]
 internal static class Log {
-    public static ManualLogSource source { get; set; } = null!;
+    private static ManualLogSource _source = null!;
 
-    private static MethodInfo _logEventArgsToString = typeof(LogEventArgs).GetMethod(nameof(LogEventArgs.ToString))!;
+    private static readonly MethodInfo _logEventArgsToString = typeof(LogEventArgs).GetMethod(nameof(LogEventArgs.ToString))!;
 
     [ThreadStatic] private static int _nestLevel;
     [ThreadStatic] private static int _nestCountOffset;
-    [ThreadStatic] private static Hook? _nestHook;
     [ThreadStatic] private static StringBuilder? _logBuilder;
+
+    public static void Setup(ManualLogSource source) {
+        _source = source;
+        _ = new Hook(
+            _logEventArgsToString,
+            On_LogEventArgs_ToString
+        );
+    }
 
     public struct Nest : IDisposable {
         public Nest() {
             if (_nestLevel == 0) {
-                _nestHook ??= new Hook(
-                    _logEventArgsToString,
-                    On_LogEventArgs_ToString,
-                    new HookConfig { ManualApply = true }
-                );
-
-                _nestCountOffset = source.SourceName.Length + GetThreadName().Length;
-                _nestHook.Apply();
+                _nestCountOffset = _source.SourceName.Length + GetThreadName().Length;
             }
             _nestLevel++;
         }
@@ -39,10 +39,31 @@ internal static class Log {
             _nestLevel--;
             if (_nestLevel == 0) {
                 _nestCountOffset = 0;
-                _nestHook!.Undo();
             }
         }
     }
+
+#if DEBUG
+    public struct DebugNest : IDisposable {
+        public DebugNest() {
+            if (_nestLevel == 0) {
+                _nestCountOffset = _source.SourceName.Length + GetThreadName().Length;
+            }
+            _nestLevel++;
+        }
+
+        public void Dispose() {
+            _nestLevel--;
+            if (_nestLevel == 0) {
+                _nestCountOffset = 0;
+            }
+        }
+    }
+#else
+    public struct DebugNest : IDisposable {
+        public void Dispose() { }
+    }
+#endif
 
     public static void Error(object data) {
         Add(LogLevel.Error, data);
@@ -68,11 +89,14 @@ internal static class Log {
                 data = $"[{thread}] {data}";
             }
         }
-        source.Log(level, data);
+        _source.Log(level, data);
     }
 
     // reimplement bepinex LogEventArgs.ToString using StringBuilder and with nesting and thread name
-    private static string On_LogEventArgs_ToString(LogEventArgs self) {
+    private static string On_LogEventArgs_ToString(Func<LogEventArgs, string> orig, LogEventArgs self) {
+        if (_nestLevel == 0)
+            return orig(self);
+
         _logBuilder ??= new StringBuilder();
 
         _logBuilder.Append($"[{self.Level,-7}:");
@@ -81,20 +105,20 @@ internal static class Log {
         if (nestCount != 0)
             nestCount += _nestCountOffset;
 
-        string src = self.Source.SourceName;
+        string source = self.Source.SourceName;
         string thread = GetThreadName();
 
-        int initSourceLength = src.Length;
+        int initSourceLength = source.Length;
         int initThreadLength = thread.Length;
 
-        TruncateWithNest(ref src, ref thread, ref nestCount);
+        TruncateWithNest(ref source, ref thread, ref nestCount);
 
-        bool isSourceTruncated = src.Length != initSourceLength;
+        bool isSourceTruncated = source.Length != initSourceLength;
         bool isThreadTruncated = thread.Length != initThreadLength;
 
-        _logBuilder.Append(isSourceTruncated ? $"{src,9}>] " : $"{src,10}] ");
+        _logBuilder.Append(isSourceTruncated ? $"{source,9}>] " : $"{source,10}] ");
 
-        if (thread.Length != 0 && (nestCount != 0 || self.Source == source)) {
+        if (thread.Length != 0 && (nestCount != 0 || self.Source == _source)) {
             _logBuilder.Append('[');
             _logBuilder.Append(thread);
             if (isThreadTruncated)
@@ -102,7 +126,7 @@ internal static class Log {
             _logBuilder.Append("] ");
         }
 
-        _logBuilder.Append(' ', nestCount);
+        _logBuilder.Append(' ', Math.Max(nestCount, 0));
 
         _logBuilder.Append(self.Data);
 
@@ -112,8 +136,8 @@ internal static class Log {
     }
 
     // ReSharper disable once CognitiveComplexity
-    private static void TruncateWithNest(ref string src, ref string thread, ref int nestCount) {
-        int initSourceLen = Math.Max(src.Length, 10);
+    private static void TruncateWithNest(ref string source, ref string thread, ref int nestCount) {
+        int initSourceLen = Math.Max(source.Length, 10);
         int initThreadLen = thread.Length;
 
         if (nestCount != 0)
@@ -126,8 +150,8 @@ internal static class Log {
 
         if (initThreadLen == 0) { // no thread
             int sourceLen = Math.Max(initSourceLen - needsCollapse, 2);
-            if (sourceLen < src.Length)
-                src = src[..(sourceLen - 1)];
+            if (sourceLen < source.Length)
+                source = source[..(sourceLen - 1)];
         }
         else {
             int sourceCollapse = needsCollapse / 2;
@@ -142,8 +166,8 @@ internal static class Log {
             if (remainder > 0)
                 sourceLen = Math.Max(sourceLen - remainder, 2);
 
-            if (sourceLen < src.Length)
-                src = src[..(sourceLen - 1)];
+            if (sourceLen < source.Length)
+                source = source[..(sourceLen - 1)];
             if (threadLen < thread.Length)
                 thread = thread[..(threadLen - 1)];
         }
