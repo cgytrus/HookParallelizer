@@ -1,5 +1,5 @@
 ﻿using System;
-using System.Collections;
+using System.Collections.Generic;
 using System.Reflection;
 using HarmonyLib;
 using Mono.Cecil.Cil;
@@ -17,11 +17,12 @@ public static class MonoModFixes {
         // i could include the DetourContext.Dispose and priority sorting fixes here but its irrelevant to this mod
     }
 
-    private static readonly FieldInfo _pinnedMethodsInfo =
-        AccessTools.Field(typeof(DetourRuntimeILPlatform), "PinnedMethods");
-    private static readonly FieldInfo _pinnedHandlesInfo =
-        AccessTools.Field(typeof(DetourRuntimeILPlatform), "PinnedHandles");
     private static void FixPinnedMethods() {
+        FieldInfo pinnedMethodsInfo = AccessTools.Field(
+            typeof(DetourRuntimeILPlatform),
+            nameof(DetourRuntimeILPlatform.PinnedMethods)
+        );
+
         _ = new ILHook(
             typeof(DetourRuntimeILPlatform).GetMethod(nameof(DetourRuntimeILPlatform.Pin)),
             il => {
@@ -32,24 +33,22 @@ public static class MonoModFixes {
                     )
                 );
                 cursor.Emit(OpCodes.Ldarg, 0);
-                cursor.Emit(OpCodes.Ldfld, _pinnedMethodsInfo);
+                cursor.Emit(OpCodes.Ldfld, pinnedMethodsInfo);
                 cursor.Emit(OpCodes.Ldarg, 1);
                 cursor.Emit(OpCodes.Ldloc, 1);
-                cursor.Emit(OpCodes.Callvirt, _pinnedMethodsInfo.FieldType.GetMethod("set_Item"));
+                cursor.Emit(OpCodes.Callvirt, pinnedMethodsInfo.FieldType.GetMethod("set_Item"));
             }
         );
 
         // make sure stuff that got pinned before the fix was applied also gets added
-        IDictionary pinnedMethods = (IDictionary)_pinnedMethodsInfo.GetValue(DetourHelper.Runtime);
-        IDictionary pinnedHandles = (IDictionary)_pinnedHandlesInfo.GetValue(DetourHelper.Runtime);
-        AccessTools.FieldRef<object, DetourRuntimeILPlatform.MethodPinInfo> pinRef =
-            AccessTools.FieldRefAccess<DetourRuntimeILPlatform.MethodPinInfo>(
-                _pinnedMethodsInfo.FieldType.GenericTypeArguments[1], "Pin"
-            );
+        DetourRuntimeILPlatform runtime = (DetourRuntimeILPlatform)DetourHelper.Runtime;
+        Dictionary<MethodBase, DetourRuntimeILPlatform.PrivateMethodPin> pinnedMethods = runtime.PinnedMethods;
+        Dictionary<RuntimeMethodHandle, DetourRuntimeILPlatform.PrivateMethodPin> pinnedHandles = runtime.PinnedHandles;
         lock (pinnedMethods) {
             lock (pinnedHandles) {
-                foreach (DictionaryEntry pinnedHandle in pinnedHandles)
-                    pinnedMethods[pinRef(pinnedHandle.Value).Method] = pinnedHandle.Value;
+                // ReSharper disable once SuggestVarOrType_Elsewhere
+                foreach (var pinnedHandle in pinnedHandles)
+                    pinnedMethods[pinnedHandle.Value.Pin.Method] = pinnedHandle.Value;
             }
         }
     }
@@ -73,31 +72,26 @@ public static class MonoModFixes {
         );
     }
 
-    private static readonly AccessTools.FieldRef<NativeDetour, NativeDetourData> _dataRef =
-        AccessTools.FieldRefAccess<NativeDetour, NativeDetourData>("_Data");
     private static readonly AccessTools.FieldRef<NativeDetour, nint> _backupNativeRef =
-        AccessTools.FieldRefAccess<NativeDetour, nint>("_BackupNative");
+        AccessTools.FieldRefAccess<NativeDetour, nint>(nameof(NativeDetour._BackupNative));
     private static void On_NativeDetour_ChangeTarget(NativeDetour self, nint newTarget) {
         if (!self.IsValid)
             throw new ObjectDisposedException(nameof(NativeDetour));
 
-        ref nint backupNative = ref _backupNativeRef(self);
-        ref NativeDetourData data = ref _dataRef(self);
+        NativeDetourData oldData = self._Data;
+        self._Data = DetourHelper.Native.Create(self._Data.Method, newTarget);
 
-        NativeDetourData oldData = data;
-        data = DetourHelper.Native.Create(data.Method, newTarget);
-
-        if (data.Size != oldData.Size) {
-            DetourHelper.Native.Copy(backupNative, oldData.Method, oldData.Type);
-            DetourHelper.Native.MemFree(backupNative);
-            backupNative = DetourHelper.Native.MemAlloc(data.Size);
-            DetourHelper.Native.Copy(data.Method, backupNative, data.Type);
+        if (self._Data.Size != oldData.Size) {
+            DetourHelper.Native.Copy(self._BackupNative, oldData.Method, oldData.Type);
+            DetourHelper.Native.MemFree(self._BackupNative);
+            _backupNativeRef(self) = DetourHelper.Native.MemAlloc(self._Data.Size);
+            DetourHelper.Native.Copy(self._Data.Method, self._BackupNative, self._Data.Type);
         }
 
-        DetourHelper.Native.MakeWritable(data);
-        DetourHelper.Native.Apply(data);
-        DetourHelper.Native.MakeExecutable(data);
-        DetourHelper.Native.FlushICache(data);
+        DetourHelper.Native.MakeWritable(self._Data);
+        DetourHelper.Native.Apply(self._Data);
+        DetourHelper.Native.MakeExecutable(self._Data);
+        DetourHelper.Native.FlushICache(self._Data);
 
         DetourHelper.Native.Free(oldData);
     }

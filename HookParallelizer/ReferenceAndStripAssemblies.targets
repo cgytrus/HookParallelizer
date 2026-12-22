@@ -1,10 +1,17 @@
 <Project>
     <ItemGroup>
-        <Reference Include="$(SolutionDir)lib/*.dll" Private="false" Publicize="true" Strip="true"/>
+        <ExternalLibs Include="$(SolutionDir)lib/*.dll"/>
+        <Reference Include="@(ExternalLibs)" Private="false" Publicize="true" Strip="true"/>
         <Reference Include="$(SolutionDir)lib/stripped/*.dll" Private="false"/>
     </ItemGroup>
 
     <Target Name="CopyPublicizedAssemblies" AfterTargets="Publicize">
-        <Copy SourceFiles="@(_PublicizedReferences)" DestinationFolder="$(SolutionDir)lib/stripped"/>
+        <ItemGroup>
+            <Combined Include="@(_PublicizedReferences)">
+                <ExternalLibName>%(ExternalLibs.Filename)%(ExternalLibs.Extension)</ExternalLibName>
+            </Combined>
+        </ItemGroup>
+        <Copy SourceFiles="@(Combined)" Condition="'%(Filename)%(Extension)' == '%(ExternalLibName)'"
+              DestinationFolder="$(SolutionDir)lib/stripped"/>
     </Target>
 </Project>

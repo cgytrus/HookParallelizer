@@ -4,6 +4,7 @@ using System.Collections.Generic;
 using System.Diagnostics.CodeAnalysis;
 using System.Linq;
 using System.Reflection;
+using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using HarmonyLib;
 using MonoMod.RuntimeDetour;
@@ -14,20 +15,12 @@ namespace HookParallelizer;
 
 internal class NativeDetourManager : IDisposable {
     private const ulong Placeholder = 0x7ff_ba115_deadbeef; // balls, dead beef
-    private const ulong Placeholder2 = 0x6ff_ba115_deadbeef; // balls, dead beef
     private const int MaxNativeDetourPatchLength = 14; // on x86
 
     private static readonly byte[] _template;
     private static readonly List<int> _templatePlaceholderOffsets = [ ];
-    private static readonly List<int> _templatePlaceholder2Offsets = [ ];
 
-    private static readonly AccessTools.FieldRef<Detour, NativeDetour?> _topDetourRef;
     private static readonly ConcurrentDictionary<MethodBase, NativeDetourManager> _managers = [ ];
-
-    private delegate void RuntimeMethodHandleCtor(ref RuntimeMethodHandle self, nint value);
-    private static readonly RuntimeMethodHandleCtor _methodHandleCtor;
-
-    private static readonly DetourRuntimeMonoPlatform _runtimeDetourHelper;
 
     [DllImport("mono-2.0-bdwgc", CallingConvention = CallingConvention.Cdecl)]
     private static extern nint mono_domain_get();
@@ -73,60 +66,53 @@ internal class NativeDetourManager : IDisposable {
         else {
             Log.Debug($"dummy detour placeholder offsets: {string.Join(", ", _templatePlaceholderOffsets.Select(x => x.ToString("x")))}");
         }
-        for (int i = 0; i <= templateSize - sizeof(ulong); i++) {
-            unsafe {
-                fixed (byte* x = &_template[i]) {
-                    if (*(ulong*)x == Placeholder2)
-                        _templatePlaceholder2Offsets.Add(i);
-                }
-            }
-        }
 
-        MethodBase popArgs = AccessTools.Method(typeof(NativeDetourManager), nameof(DummyDetourPopArgs));
-        Log.Debug($"dummy detour pop args: {popArgs.GetNativeStart().ToString("x")}");
-
-        _topDetourRef = AccessTools.FieldRefAccess<Detour, NativeDetour?>("_TopDetour");
-        _ = new Hook(AccessTools.Method(typeof(Detour), "_TopUndo"), On_Detour_TopUndo);
-        _ = new Hook(AccessTools.Method(typeof(Detour), "_TopApply"), On_Detour_TopApply);
-
-
-        _methodHandleCtor = AccessTools.Constructor(typeof(RuntimeMethodHandle), [ typeof(nint) ])
-            .CreateDelegate<RuntimeMethodHandleCtor>();
-        _runtimeDetourHelper = (DetourRuntimeMonoPlatform)DetourHelper.Runtime;
+        _ = new Hook(AccessTools.Method(typeof(Detour), nameof(Detour._TopUndo)), On_Detour_TopUndo);
+        _ = new Hook(AccessTools.Method(typeof(Detour), nameof(Detour._TopApply)), On_Detour_TopApply);
     }
 
     // setting breakpoints inside here causes mono to freak out and crash. do not!
     private static void DummyDetourTemplate(ulong p0, ulong p1, ulong p2, ulong p3) {
-        Log.Debug($"called method with pending hooks: {Placeholder2:x}  dummy ptr {Placeholder:x}");
-        using (new Log.DebugNest()) {
-            RuntimeMethodHandle handle = new();
-            _methodHandleCtor(ref handle, (nint)Placeholder);
-            MethodBase method = _runtimeDetourHelper.GetPin(handle).Method;
+        DummyDetour(Placeholder);
 
-            lock (method) {
-                Log.Debug($"{method.GetID()}");
-
-                Plugin.ApplyPendingDetoursFor(method);
-
-                Log.Debug($"register args: {p0:x8} {p1:x8} {p2:x8} {p3:x8}");
-            }
-        }
+        Log.Debug($"register args: {p0:x8} {p1:x8} {p2:x8} {p3:x8}");
 
         // make sure the 4 parameters that are stored in registers get set in the registers
         // we do this by calling an empty method with 4 parameters
         DummyDetourPopArgs(p0, p1, p2, p3);
+
+        // jump will be inserted here
     }
 
     // ReSharper disable UnusedParameter.Local
     private static void DummyDetourPopArgs(ulong p0, ulong p1, ulong p2, ulong p3) { }
     // ReSharper restore UnusedParameter.Local
 
+    private delegate void RuntimeMethodHandleCtor(ref RuntimeMethodHandle self, nint value);
+    private static readonly RuntimeMethodHandleCtor _methodHandleCtor = AccessTools
+        .Constructor(typeof(RuntimeMethodHandle), [ typeof(nint) ])
+        .CreateDelegate<RuntimeMethodHandleCtor>();
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static void DummyDetour(ulong methodHandleValue) {
+        Log.Debug($"called method with pending hooks: dummy ptr {methodHandleValue:x}");
+        using Log.DebugNest _ = new();
+
+        RuntimeMethodHandle handle = new();
+        _methodHandleCtor(ref handle, (nint)methodHandleValue);
+        MethodBase method = ((DetourRuntimeMonoPlatform)DetourHelper.Runtime).GetPin(handle).Method;
+
+        Log.Debug($"{method.GetID()}");
+
+        Plugin.ApplyPendingDetoursFor(method);
+    }
+
     private static void On_Detour_TopUndo(Action<Detour> orig, Detour self) {
         if (!_managers.TryGetValue(self.Method, out NativeDetourManager manager)) {
             orig(self);
             return;
         }
-        manager.TopUndo(self, ref _topDetourRef(self));
+        manager.TopUndo(self);
     }
 
     private static void On_Detour_TopApply(Action<Detour> orig, Detour self) {
@@ -134,19 +120,17 @@ internal class NativeDetourManager : IDisposable {
             orig(self);
             return;
         }
-        manager.TopApply(self, ref _topDetourRef(self));
+        manager.TopApply(self);
     }
 
     // this is not ConcurrentDictionary because for WHATEVER GOD AWFUL FUCKING REASON
     // rain world NOT ONLY bundles ancient monomod, which isnt a problem in this specific case just to be clear,
     // but it also bundles the build of monomod for .NET 3.5
     // im genuinely going to slime somebody
-    private static readonly Dictionary<MethodBase, List<Detour>> _detourMap = (Dictionary<MethodBase, List<Detour>>)
-        AccessTools.Field(typeof(Detour), "_DetourMap").GetValue(null);
     private static bool TryFindTopDetour(MethodBase method, [NotNullWhen(true)] out Detour? topDetour) {
         List<Detour> detours;
-        lock (_detourMap) {
-            if (!_detourMap.TryGetValue(method, out detours)) {
+        lock (Detour._DetourMap) {
+            if (!Detour._DetourMap.TryGetValue(method, out detours)) {
                 topDetour = null;
                 return false;
             }
@@ -194,9 +178,6 @@ internal class NativeDetourManager : IDisposable {
             foreach (int offset in _templatePlaceholderOffsets) {
                 *(ulong*)(_targetAddress + offset) = (ulong)sourceMethodHandle.Value;
             }
-            foreach (int offset in _templatePlaceholder2Offsets) {
-                *(ulong*)(_targetAddress + offset) = (ulong)_targetAddress;
-            }
         }
 
         DetourHelper.Native.MakeExecutable(_targetAddress, (uint)_template.Length);
@@ -205,8 +186,8 @@ internal class NativeDetourManager : IDisposable {
 
         if (TryFindTopDetour(_sourceMethod, out Detour? topDetour)) {
             Log.Debug("reusing existing native detour");
-            _detour = _topDetourRef(topDetour)!;
-            TopUndo(topDetour, ref _topDetourRef(topDetour));
+            _detour = topDetour._TopDetour;
+            TopUndo(topDetour);
         }
         else {
             _detour = new NativeDetour(sourceAddress, _targetAddress);
@@ -221,28 +202,28 @@ internal class NativeDetourManager : IDisposable {
         Log.Debug($"{sourceAddress.ToString("x")} > {_targetAddress.ToString("x")} + {_template.Length:x}");
     }
 
-    private void TopUndo(Detour detour, ref NativeDetour? topDetour) {
-        if (topDetour != _detour) {
+    private void TopUndo(Detour detour) {
+        if (detour._TopDetour != _detour) {
             Log.Error("top detour is not our detour??");
         }
 
         _detour!.ChangeTarget(_targetAddress);
 
-        if (topDetour == null)
+        if (!detour.IsTop)
             return;
 
-        topDetour = null;
+        detour._TopDetour = null;
         detour.Method.Unpin();
         detour.TargetReal.Unpin();
     }
 
-    private void TopApply(Detour detour, ref NativeDetour? topDetour) {
+    private void TopApply(Detour detour) {
         _detour!.ChangeTarget(detour.TargetReal.GetNativeStart());
 
-        if (topDetour != null)
+        if (detour.IsTop)
             return;
 
-        topDetour = _detour;
+        detour._TopDetour = _detour;
         detour.Method.Pin();
         detour.TargetReal.Pin();
     }

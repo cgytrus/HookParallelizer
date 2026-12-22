@@ -51,9 +51,7 @@ public sealed partial class Plugin : BaseUnityPlugin {
     private static void HookApplicationThread() {
         while (true) {
             if (_havePendingAdditions.TryTake(out MethodBase method)) {
-                lock (method) {
-                    ApplyPendingDetoursFor(method);
-                }
+                ApplyPendingDetoursFor(method);
                 continue;
             }
 
@@ -72,21 +70,23 @@ public sealed partial class Plugin : BaseUnityPlugin {
             return;
         (List<IPendingDetour> pending, NativeDetourManager dummy) = detours;
 
-        Log.Debug($"applying pending detours for {method.GetID()}");
-        using Log.DebugNest nest = new();
+        lock (method) {
+            Log.Debug($"applying pending detours for {method.GetID()}");
+            using Log.DebugNest nest = new();
 
-        foreach (IPendingDetour detour in pending) {
-            lock (detour.detour) {
-                if (_pendingRemovals.TryRemove(detour.detour, out _)) {
-                    Log.Debug("skipping removed detour");
-                    continue;
+            foreach (IPendingDetour detour in pending) {
+                lock (detour.detour) {
+                    if (_pendingRemovals.TryRemove(detour.detour, out _)) {
+                        Log.Debug("skipping removed detour");
+                        continue;
+                    }
+                    detour.InvokeCtor();
                 }
-                detour.InvokeCtor();
             }
-        }
 
-        dummy.Done();
-        _deferredDummyDisposals.Add(dummy);
+            dummy.Done();
+            _deferredDummyDisposals.Add(dummy);
+        }
     }
 
     private static void On_ILHook_ctor(

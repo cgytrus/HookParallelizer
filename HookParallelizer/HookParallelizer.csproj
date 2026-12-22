@@ -50,6 +50,17 @@
         <PackageReference Include="PolySharp" Version="1.17.1" PrivateAssets="all"/>
     </ItemGroup>
 
+    <!-- rain world's stupid version overrides -->
+    <ItemGroup>
+        <PackageReference Include="Mono.Cecil" Version="0.10.4" PrivateAssets="all" NoWarn="NU1605"/>
+
+        <PackageReference Include="MonoMod.RuntimeDetour" Version="21.11.1.1" ExcludeAssets="compile" GeneratePathProperty="true"/>
+        <Reference Include="$(PkgMonoMod_RuntimeDetour)\lib\net35\MonoMod.RuntimeDetour.dll" Private="False" Publicize="True"/>
+
+        <PackageReference Include="MonoMod.Utils" Version="21.11.1.1" ExcludeAssets="compile" GeneratePathProperty="true"/>
+        <Reference Include="$(PkgMonoMod_Utils)\lib\net35\MonoMod.Utils.dll" Private="False" Publicize="True"/>
+    </ItemGroup>
+
 
     <Target Name="CopyOutputFiles" AfterTargets="PostBuildEvent">
         <Copy SourceFiles="$(OutDir)$(TargetName).dll" DestinationFolder="$(SolutionDir)dist/plugins"/>

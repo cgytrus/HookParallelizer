@@ -1,6 +1,5 @@
 ﻿using System;
 using System.Diagnostics;
-using System.Reflection;
 using System.Text;
 using System.Threading;
 using BepInEx.Logging;
@@ -13,8 +12,6 @@ namespace HookParallelizer;
 internal static class Log {
     private static ManualLogSource _source = null!;
 
-    private static readonly MethodInfo _logEventArgsToString = typeof(LogEventArgs).GetMethod(nameof(LogEventArgs.ToString))!;
-
     [ThreadStatic] private static int _nestLevel;
     [ThreadStatic] private static int _nestCountOffset;
     [ThreadStatic] private static StringBuilder? _logBuilder;
@@ -22,7 +19,7 @@ internal static class Log {
     public static void Setup(ManualLogSource source) {
         _source = source;
         _ = new Hook(
-            _logEventArgsToString,
+            typeof(LogEventArgs).GetMethod(nameof(LogEventArgs.ToString)),
             On_LogEventArgs_ToString
         );
     }
