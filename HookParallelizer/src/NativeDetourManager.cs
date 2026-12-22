@@ -7,6 +7,7 @@ using System.Reflection;
 using System.Runtime.InteropServices;
 using HarmonyLib;
 using MonoMod.RuntimeDetour;
+using MonoMod.RuntimeDetour.Platforms;
 using MonoMod.Utils;
 
 namespace HookParallelizer;
@@ -21,13 +22,12 @@ internal class NativeDetourManager : IDisposable {
     private static readonly List<int> _templatePlaceholder2Offsets = [ ];
 
     private static readonly AccessTools.FieldRef<Detour, NativeDetour?> _topDetourRef;
-    private static readonly Dictionary<MethodBase, List<Detour>> _detourMap;
-    private static readonly ConcurrentDictionary<nint, NativeDetourManager> _disposedManagers = [ ];
-
-    private static readonly AccessTools.FieldRef<NativeDetour, NativeDetourData> _dataRef;
-    private static readonly AccessTools.FieldRef<NativeDetour, nint> _backupNativeRef;
-
     private static readonly ConcurrentDictionary<MethodBase, NativeDetourManager> _managers = [ ];
+
+    private delegate void RuntimeMethodHandleCtor(ref RuntimeMethodHandle self, nint value);
+    private static readonly RuntimeMethodHandleCtor _methodHandleCtor;
+
+    private static readonly DetourRuntimeMonoPlatform _runtimeDetourHelper;
 
     [DllImport("mono-2.0-bdwgc", CallingConvention = CallingConvention.Cdecl)]
     private static extern nint mono_domain_get();
@@ -83,48 +83,30 @@ internal class NativeDetourManager : IDisposable {
         }
 
         MethodBase popArgs = AccessTools.Method(typeof(NativeDetourManager), nameof(DummyDetourPopArgs));
-        nint popArgsStart = popArgs.GetNativeStart();
-        Log.Debug($"dummy detour pop args: {popArgsStart.ToString("x")}");
+        Log.Debug($"dummy detour pop args: {popArgs.GetNativeStart().ToString("x")}");
 
-        _topDetourRef = AccessTools.FieldRefAccess<NativeDetour?>(typeof(Detour), "_TopDetour");
+        _topDetourRef = AccessTools.FieldRefAccess<Detour, NativeDetour?>("_TopDetour");
         _ = new Hook(AccessTools.Method(typeof(Detour), "_TopUndo"), On_Detour_TopUndo);
         _ = new Hook(AccessTools.Method(typeof(Detour), "_TopApply"), On_Detour_TopApply);
 
-        _dataRef = AccessTools.FieldRefAccess<NativeDetourData>(typeof(NativeDetour), "_Data");
-        _backupNativeRef = AccessTools.FieldRefAccess<nint>(typeof(NativeDetour), "_BackupNative");
 
-        // this is not ConcurrentDictionary because for WHATEVER GOD AWFUL FUCKING REASON
-        // rain world NOT ONLY bundles ancient monomod, which isnt a problem in this specific case just to be clear,
-        // but it also bundles the build of monomod for .NET 3.5
-        // im genuinely going to slime somebody
-        _detourMap = (Dictionary<MethodBase, List<Detour>>)
-            AccessTools.Field(typeof(Detour), "_DetourMap").GetValue(null);
+        _methodHandleCtor = AccessTools.Constructor(typeof(RuntimeMethodHandle), [ typeof(nint) ])
+            .CreateDelegate<RuntimeMethodHandleCtor>();
+        _runtimeDetourHelper = (DetourRuntimeMonoPlatform)DetourHelper.Runtime;
     }
 
     // setting breakpoints inside here causes mono to freak out and crash. do not!
     private static void DummyDetourTemplate(ulong p0, ulong p1, ulong p2, ulong p3) {
         Log.Debug($"called method with pending hooks: {Placeholder2:x}  dummy ptr {Placeholder:x}");
         using (new Log.DebugNest()) {
-            if (_disposedManagers.TryGetValue((nint)Placeholder2, out NativeDetourManager manager)) {
-                Log.Error($"called disposed manager!!!! {Placeholder2:x}");
-                Log.Debug(manager._sourceMethod.GetID());
-                Log.Debug($"{manager._detour}");
-                if (manager._detour is not null) {
-                    Log.Debug($"IsValid = {manager._detour.IsValid}");
-                    Log.Debug($"IsApplied = {manager._detour.IsApplied}");
-                    Log.Debug($"Method = {manager._detour.Data.Method.ToString("x")}");
-                    Log.Debug($"Target = {manager._detour.Data.Target.ToString("x")}");
-                }
-            }
-
-            // c-style cast generates too complicated asm
-            MethodBase method = (GCHandle.FromIntPtr((nint)Placeholder).Target as MethodBase)!;
+            RuntimeMethodHandle handle = new();
+            _methodHandleCtor(ref handle, (nint)Placeholder);
+            MethodBase method = _runtimeDetourHelper.GetPin(handle).Method;
 
             lock (method) {
                 Log.Debug($"{method.GetID()}");
 
                 Plugin.ApplyPendingDetoursFor(method);
-                //Plugin.WaitForPendingDetoursFor(method);
 
                 Log.Debug($"register args: {p0:x8} {p1:x8} {p2:x8} {p3:x8}");
             }
@@ -155,6 +137,12 @@ internal class NativeDetourManager : IDisposable {
         manager.TopApply(self, ref _topDetourRef(self));
     }
 
+    // this is not ConcurrentDictionary because for WHATEVER GOD AWFUL FUCKING REASON
+    // rain world NOT ONLY bundles ancient monomod, which isnt a problem in this specific case just to be clear,
+    // but it also bundles the build of monomod for .NET 3.5
+    // im genuinely going to slime somebody
+    private static readonly Dictionary<MethodBase, List<Detour>> _detourMap = (Dictionary<MethodBase, List<Detour>>)
+        AccessTools.Field(typeof(Detour), "_DetourMap").GetValue(null);
     private static bool TryFindTopDetour(MethodBase method, [NotNullWhen(true)] out Detour? topDetour) {
         List<Detour> detours;
         lock (_detourMap) {
@@ -179,15 +167,16 @@ internal class NativeDetourManager : IDisposable {
 
     private readonly MethodBase _sourceMethod;
     private readonly nint _targetAddress;
-    private GCHandle _sourceHandle;
-
     private NativeDetour? _detour;
+
+    private RuntimeMethodHandle sourceMethodHandle =>
+        ((DetourRuntimeMonoPlatform)DetourHelper.Runtime).GetPin(_sourceMethod.GetIdentifiable()).Handle;
 
     public NativeDetourManager(MethodBase method) {
         _sourceMethod = method.Pin();
 
         Log.Debug($"creating dummy detour @ {_sourceMethod.GetID()}");
-        using Log.Nest _ = new();
+        using Log.DebugNest _ = new();
 
         nint sourceAddress = _sourceMethod.GetNativeStart();
 
@@ -200,15 +189,12 @@ internal class NativeDetourManager : IDisposable {
         DetourHelper.Native.Apply(temp);
 
         // replace placeholder with pointer to self method
-        _sourceHandle = GCHandle.Alloc(_sourceMethod);
-        Log.Debug(GCHandle.ToIntPtr(_sourceHandle).ToString("x"));
+        Log.Debug(sourceMethodHandle.Value.ToString("x"));
         unsafe {
             foreach (int offset in _templatePlaceholderOffsets) {
-                Plugin.CheckWrite(_targetAddress + offset, sizeof(ulong));
-                *(ulong*)(_targetAddress + offset) = (ulong)GCHandle.ToIntPtr(_sourceHandle);
+                *(ulong*)(_targetAddress + offset) = (ulong)sourceMethodHandle.Value;
             }
             foreach (int offset in _templatePlaceholder2Offsets) {
-                Plugin.CheckWrite(_targetAddress + offset, sizeof(ulong));
                 *(ulong*)(_targetAddress + offset) = (ulong)_targetAddress;
             }
         }
@@ -240,7 +226,7 @@ internal class NativeDetourManager : IDisposable {
             Log.Error("top detour is not our detour??");
         }
 
-        ChangeNativeDetourTarget(_detour!, _targetAddress);
+        _detour!.ChangeTarget(_targetAddress);
 
         if (topDetour == null)
             return;
@@ -251,7 +237,7 @@ internal class NativeDetourManager : IDisposable {
     }
 
     private void TopApply(Detour detour, ref NativeDetour? topDetour) {
-        ChangeNativeDetourTarget(_detour!, detour.TargetReal.GetNativeStart());
+        _detour!.ChangeTarget(detour.TargetReal.GetNativeStart());
 
         if (topDetour != null)
             return;
@@ -261,45 +247,9 @@ internal class NativeDetourManager : IDisposable {
         detour.TargetReal.Pin();
     }
 
-    // HELLO EVERYONE
-    // AND WELCOME TO ANOTHER EPISODE OF...
-    // O-O-O-O-O-O-O-O-O-O-O-O-O-O-O-O-O-O-O-O-O-O-O-O-O-O-O
-    // |                                                   |
-    // O           ANCIENT UNTESTED MONOMOD CODE           O
-    // |              THAT ISNT USED BY ANYONE             |
-    // O              BLOWING UP IN YOUR FACE              O
-    // |              WHEN YOU WANT TO USE IT              |
-    // O                   with config                     O
-    // |                                                   |
-    // O-O-O-O-O-O-O-O-O-O-O-O-O-O-O-O-O-O-O-O-O-O-O-O-O-O-O
-    private void ChangeNativeDetourTarget(NativeDetour detour, nint newTarget) {
-        if (!detour.IsValid)
-            throw new ObjectDisposedException(nameof(NativeDetour));
-
-        ref nint backupNative = ref _backupNativeRef(detour);
-        ref NativeDetourData data = ref _dataRef(detour);
-
-        NativeDetourData oldData = data;
-        data = DetourHelper.Native.Create(data.Method, newTarget);
-
-        if (data.Size != oldData.Size) {
-            DetourHelper.Native.Copy(backupNative, oldData.Method, oldData.Type);
-            DetourHelper.Native.MemFree(backupNative);
-            backupNative = DetourHelper.Native.MemAlloc(data.Size);
-            DetourHelper.Native.Copy(data.Method, backupNative, data.Type);
-        }
-
-        DetourHelper.Native.MakeWritable(data);
-        DetourHelper.Native.Apply(data);
-        DetourHelper.Native.MakeExecutable(data);
-        DetourHelper.Native.FlushICache(data);
-
-        DetourHelper.Native.Free(oldData);
-    }
-
     public void Done() {
-        Log.Debug($"dummy detour done {GCHandle.ToIntPtr(_sourceHandle).ToString("x")} @ {_sourceMethod.GetID()}");
-        using Log.Nest nest = new();
+        Log.Debug($"dummy detour done {sourceMethodHandle.Value.ToString("x")} @ {_sourceMethod.GetID()}");
+        using Log.DebugNest nest = new();
 
         if (!TryFindTopDetour(_sourceMethod, out Detour? _)) {
             // if there's no top detour for our source method
@@ -313,14 +263,12 @@ internal class NativeDetourManager : IDisposable {
     }
 
     public void Dispose() {
-        Log.Debug($"disposing dummy detour {GCHandle.ToIntPtr(_sourceHandle).ToString("x")} @ {_sourceMethod.GetID()}");
-        using Log.Nest nest = new();
+        Log.Debug($"disposing dummy detour {sourceMethodHandle.Value.ToString("x")} @ {_sourceMethod.GetID()}");
+        using Log.DebugNest nest = new();
 
         Done();
 
-        _disposedManagers.TryAdd(_targetAddress, this);
-        //_sourceMethod.Unpin();
-        //_sourceHandle.Free();
-        //DetourHelper.Native.MemFree(_targetAddress);
+        _sourceMethod.Unpin();
+        DetourHelper.Native.MemFree(_targetAddress);
     }
 }
