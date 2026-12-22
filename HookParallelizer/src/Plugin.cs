@@ -7,7 +7,7 @@ public sealed partial class Plugin : BaseUnityPlugin {
     private Plugin() {
         Log.Setup(Logger);
         RuntimeHelpers.RunClassConstructor(typeof(MonoModFixes).TypeHandle);
-        RuntimeHelpers.RunClassConstructor(typeof(NativeDetourManager).TypeHandle);
+        RuntimeHelpers.RunClassConstructor(typeof(DummyDetour).TypeHandle);
         RuntimeHelpers.RunClassConstructor(typeof(PendingDetourManager).TypeHandle);
     }
 }

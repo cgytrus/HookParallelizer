@@ -11,9 +11,9 @@ namespace HookParallelizer;
 
 internal static class PendingDetourManager {
     private static readonly ConcurrentBag<MethodBase> _havePendingAdditions = [ ];
-    private static readonly ConcurrentDictionary<MethodBase, (List<IPendingDetour> pending, NativeDetourManager dummy)> _pendingAdditions = [ ];
+    private static readonly ConcurrentDictionary<MethodBase, (List<IPendingDetour> pending, DummyDetour dummy)> _pendingAdditions = [ ];
     private static readonly ConcurrentDictionary<IDetour, byte> _pendingRemovals = [ ];
-    private static readonly ConcurrentBag<NativeDetourManager> _deferredDummyDisposals = [ ];
+    private static readonly ConcurrentBag<DummyDetour> _deferredDummyDisposals = [ ];
 
     private static readonly EventWaitHandle _notifyDetours = new(true, EventResetMode.AutoReset);
 
@@ -47,7 +47,7 @@ internal static class PendingDetourManager {
                 continue;
             }
 
-            if (_deferredDummyDisposals.TryTake(out NativeDetourManager dummyDetour)) {
+            if (_deferredDummyDisposals.TryTake(out DummyDetour dummyDetour)) {
                 dummyDetour.Dispose();
                 continue;
             }
@@ -58,9 +58,9 @@ internal static class PendingDetourManager {
     }
 
     public static void ApplyFor(MethodBase method) {
-        if (!_pendingAdditions.TryRemove(method, out (List<IPendingDetour>, NativeDetourManager) detours))
+        if (!_pendingAdditions.TryRemove(method, out (List<IPendingDetour>, DummyDetour) detours))
             return;
-        (List<IPendingDetour> pending, NativeDetourManager dummy) = detours;
+        (List<IPendingDetour> pending, DummyDetour dummy) = detours;
 
         lock (method) {
             Log.Debug($"applying pending detours for {method.GetID()}");
@@ -140,11 +140,11 @@ internal static class PendingDetourManager {
                     return;
                 }
             }
-            if (_pendingAdditions.TryGetValue(detour.method, out (List<IPendingDetour> pending, NativeDetourManager) detours)) {
+            if (_pendingAdditions.TryGetValue(detour.method, out (List<IPendingDetour> pending, DummyDetour) detours)) {
                 detours.pending.Add(detour);
             }
             else {
-                _pendingAdditions[detour.method] = ([ detour ], new NativeDetourManager(detour.method));
+                _pendingAdditions[detour.method] = ([ detour ], new DummyDetour(detour.method));
                 _havePendingAdditions.Add(detour.method);
                 _notifyDetours.Set();
             }
