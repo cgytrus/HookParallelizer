@@ -104,7 +104,7 @@ internal class NativeDetourManager : IDisposable {
 
         Log.Debug($"{method.GetID()}");
 
-        Plugin.ApplyPendingDetoursFor(method);
+        PendingDetourManager.ApplyFor(method);
     }
 
     private static void On_Detour_TopUndo(Action<Detour> orig, Detour self) {

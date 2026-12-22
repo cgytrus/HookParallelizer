@@ -11,7 +11,7 @@ namespace HookParallelizer;
 
 // im so tired of fixing monomod bugs
 public static class MonoModFixes {
-    public static void Apply() {
+    static MonoModFixes() {
         FixPinnedMethods();
         FixNativeDetourChangeTarget();
         // i could include the DetourContext.Dispose and priority sorting fixes here but its irrelevant to this mod
