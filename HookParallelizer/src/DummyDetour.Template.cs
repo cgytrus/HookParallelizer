@@ -1,4 +1,5 @@
-﻿using System.Collections.Generic;
+﻿using System;
+using System.Collections.Generic;
 using System.Linq;
 using System.Reflection;
 using System.Runtime.InteropServices;
@@ -25,7 +26,7 @@ internal partial class DummyDetour {
         private static extern int mono_jit_info_get_code_size(nint ji);
 
         static Template() {
-            MethodBase template = AccessTools.Method(typeof(DummyDetour), nameof(DummyDetourTemplate));
+            MethodBase template = ((Delegate)DummyDetourTemplate).Method;
 
 #if DEBUG
             // recompile template for simpler code in debug

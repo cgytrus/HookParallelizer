@@ -20,8 +20,8 @@ internal static class PendingDetourManager {
     static PendingDetourManager() {
         Log.Info("Starting hook collection");
 
-        _ = new Hook(typeof(ILHook).GetMethod("Dispose"), On_ILHook_Dispose);
-        _ = new Hook(typeof(Hook).GetMethod("Dispose"), On_Hook_Dispose);
+        _ = new Hook(typeof(ILHook).GetMethod(nameof(ILHook.Dispose)), On_ILHook_Dispose);
+        _ = new Hook(typeof(Hook).GetMethod(nameof(Hook.Dispose)), On_Hook_Dispose);
 
         // this will prevent the hooks from getting added and just add them to _pendingHooks instead
         // these should go IN THIS ORDER SPECIFICALLY. do NOT change the order.
