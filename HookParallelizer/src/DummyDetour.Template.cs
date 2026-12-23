@@ -65,8 +65,9 @@ internal partial class DummyDetour {
         // setting breakpoints inside here causes mono to freak out and crash. do not!
         private static void DummyDetourTemplate(ulong p0, ulong p1, ulong p2, ulong p3) {
             DummyDetourImpl(Placeholder);
-
-            Log.Debug($"register args: {p0:x8} {p1:x8} {p2:x8} {p3:x8}");
+            using (new Log.DebugNest()) {
+                Log.Debug($"register args: {p0:x8} {p1:x8} {p2:x8} {p3:x8}");
+            }
 
             // make sure the 4 parameters that are stored in registers get set in the registers
             // we do this by calling an empty method with 4 parameters
