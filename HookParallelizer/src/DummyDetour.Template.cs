@@ -3,8 +3,8 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Reflection;
 using System.Runtime.InteropServices;
-using HarmonyLib;
 using MonoMod.RuntimeDetour;
+using MonoMod.Utils;
 
 namespace HookParallelizer;
 
