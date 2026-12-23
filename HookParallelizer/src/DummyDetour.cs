@@ -202,7 +202,8 @@ internal partial class DummyDetour : IDisposable {
             DetourHelper.Native.MemFree(_targetAddress);
     }
 
-    public override string ToString() => $"{GetPinnedMethodHandle(_sourceMethod).Value.ToString("x")} @ {_sourceMethod.GetID()}";
+    public override string ToString() =>
+        $"@ {GetPinnedMethodHandle(_sourceMethod).Value.ToString("x")} ; {_sourceMethod.GetID()}";
 
     private static RuntimeMethodHandle GetPinnedMethodHandle(MethodBase method) =>
         ((DetourRuntimeMonoPlatform)DetourHelper.Runtime).GetPin(method.GetIdentifiable()).Handle;
