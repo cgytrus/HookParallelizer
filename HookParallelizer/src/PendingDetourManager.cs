@@ -33,26 +33,35 @@ internal static class PendingDetourManager {
         int threadCount = Math.Max(Environment.ProcessorCount - 2, 1);
         Log.Info($"Starting {threadCount} hooking threads");
         for (int i = 0; i < threadCount; i++) {
-            Thread thread = new(HookApplicationThread) {
+            Thread thread = new(HookingThread) {
                 Name = $"Hooking Thread {i + 1}"
             };
             thread.Start();
         }
     }
 
-    private static void HookApplicationThread() {
-        while (true) {
-            if (_havePendingAdditions.TryTake(out MethodBase method)) {
-                ApplyFor(method);
-                continue;
-            }
+    private static void HookingThread() {
+        try {
+            while (true) {
+                if (_havePendingAdditions.TryTake(out MethodBase method)) {
+                    ApplyFor(method);
+                    continue;
+                }
 
-            if (_deferredDummyDisposals.TryTake(out DummyDetour dummyDetour)) {
-                dummyDetour.Dispose();
-                continue;
-            }
+                if (_deferredDummyDisposals.TryTake(out DummyDetour dummyDetour)) {
+                    dummyDetour.Dispose();
+                    continue;
+                }
 
-            _notifyDetours.WaitOne();
+                _notifyDetours.WaitOne();
+            }
+        }
+        catch (ThreadAbortException) {
+            Log.Info("Stopping");
+        }
+        catch (Exception ex) {
+            Log.Error(ex);
+            throw;
         }
         // ReSharper disable once FunctionNeverReturns
     }
