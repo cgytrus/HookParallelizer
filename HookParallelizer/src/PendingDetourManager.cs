@@ -75,6 +75,8 @@ internal static class PendingDetourManager {
             Log.Debug($"applying pending detours for {method.GetID()}");
             using Log.DebugNest nest = new();
 
+            dummy.RemovePending();
+
             foreach (IPendingDetour detour in pending) {
                 lock (detour.detour) {
                     if (_pendingRemovals.TryRemove(detour.detour, out _)) {
