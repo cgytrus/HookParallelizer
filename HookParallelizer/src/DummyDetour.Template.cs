@@ -2,6 +2,7 @@
 using System.Collections.Generic;
 using System.Linq;
 using System.Reflection;
+using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using MonoMod.RuntimeDetour;
 using MonoMod.Utils;
@@ -63,11 +64,14 @@ internal partial class DummyDetour {
         }
 
         // setting breakpoints inside here causes mono to freak out and crash. do not!
+        [MethodImpl(MethodImplOptions.NoInlining)]
         private static void DummyDetourTemplate(ulong p0, ulong p1, ulong p2, ulong p3) {
             DummyDetourImpl(Placeholder);
+#if DEBUG // the using adds code even if it does nothing
             using (new Log.DebugNest()) {
                 Log.Debug($"register args: {p0:x8} {p1:x8} {p2:x8} {p3:x8}");
             }
+#endif
 
             // make sure the 4 parameters that are stored in registers get set in the registers
             // we do this by calling an empty method with 4 parameters
@@ -77,6 +81,7 @@ internal partial class DummyDetour {
         }
 
         // ReSharper disable UnusedParameter.Local
+        [MethodImpl(MethodImplOptions.NoInlining)]
         private static void DummyDetourPopArgs(ulong p0, ulong p1, ulong p2, ulong p3) { }
         // ReSharper restore UnusedParameter.Local
 
