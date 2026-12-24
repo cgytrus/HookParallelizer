@@ -82,7 +82,10 @@ public static class MonoModFixes {
         self._Data = DetourHelper.Native.Create(self._Data.Method, newTarget);
 
         if (self._Data.Size != oldData.Size) {
+            DetourHelper.Native.MakeWritable(oldData);
             DetourHelper.Native.Copy(self._BackupNative, oldData.Method, oldData.Type);
+            DetourHelper.Native.MakeExecutable(oldData);
+            DetourHelper.Native.FlushICache(oldData);
             DetourHelper.Native.MemFree(self._BackupNative);
             _backupNativeRef(self) = DetourHelper.Native.MemAlloc(self._Data.Size);
             DetourHelper.Native.Copy(self._Data.Method, self._BackupNative, self._Data.Type);
