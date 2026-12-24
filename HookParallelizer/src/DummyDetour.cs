@@ -88,6 +88,9 @@ internal partial class DummyDetour : IDisposable {
     private NativeDetour? _detour;
     private nint _pendingTarget;
 
+    private readonly ConcurrentQueue<IPendingDetour> _pendingDetours = [ ];
+    private static readonly ConcurrentDictionary<IDetour, byte> _pendingRemovals = [ ];
+
     private bool isPending {
         get {
 #if DEBUG
@@ -118,19 +121,6 @@ internal partial class DummyDetour : IDisposable {
 
     // ReSharper disable once ConvertToPrimaryConstructor
     public DummyDetour(MethodBase method) => _sourceMethod = method;
-
-    public void TryAddAuto() {
-        if (isPending || isAdded)
-            return;
-
-        if (!TryGetNativeStart(_sourceMethod, out nint sourceAddress)) {
-            Log.Debug($"adding pending dummy detour {this}");
-            _pending[_sourceMethod.MethodHandle.Value] = this;
-            return;
-        }
-
-        Add(sourceAddress);
-    }
 
     private void SourceJitted() {
         Log.Debug($"jitted method for pending dummy detour {this}");
@@ -201,8 +191,46 @@ internal partial class DummyDetour : IDisposable {
 
     private void SourceCalled() {
         lock (_sourceMethod) {
-            PendingDetourManager.ApplyFor(_sourceMethod);
+            ApplyPendingDetours();
             Done();
+        }
+    }
+
+    public void AddPendingDetour(IPendingDetour detour) {
+        if (!isPending && !isAdded) {
+            if (!TryGetNativeStart(_sourceMethod, out nint sourceAddress)) {
+                Log.Debug($"adding pending dummy detour {this}");
+                _pending[_sourceMethod.MethodHandle.Value] = this;
+            }
+            else {
+                Add(sourceAddress);
+            }
+        }
+        _pendingDetours.Enqueue(detour);
+    }
+
+    public static void RemoveDetour(IDetour detour) {
+        Log.Debug("adding pending removal");
+        lock (detour) {
+            _pendingRemovals.TryAdd(detour, 0);
+        }
+    }
+
+    public void ApplyPendingDetours() {
+        Log.Debug($"applying pending detours for {_sourceMethod.GetID()}");
+        using Log.DebugNest nest = new();
+
+        // force jit before applying any hooks, will add dummy detour if not already added
+        _sourceMethod.GetNativeStart();
+
+        while (_pendingDetours.TryDequeue(out IPendingDetour detour)) {
+            lock (detour.detour) {
+                if (_pendingRemovals.TryRemove(detour.detour, out _)) {
+                    Log.Debug("skipping removed detour");
+                    continue;
+                }
+                detour.InvokeCtor();
+            }
         }
     }
 

@@ -8,21 +8,13 @@ using MonoMod.Utils;
 
 namespace HookParallelizer;
 
-internal static class PendingDetourManager {
-    private record PendingDetours(ConcurrentQueue<IPendingDetour> pending, DummyDetour dummy) {
-        public PendingDetours(MethodBase method) : this(
-            new ConcurrentQueue<IPendingDetour>(),
-            new DummyDetour(method)
-        ) { }
-    }
-
+internal static class ParallelDetourManager {
     private static readonly ConcurrentBag<MethodBase> _havePendingAdditions = [ ];
-    private static readonly ConcurrentDictionary<MethodBase, PendingDetours> _pendingAdditions = [ ];
-    private static readonly ConcurrentDictionary<IDetour, byte> _pendingRemovals = [ ];
+    private static readonly ConcurrentDictionary<MethodBase, DummyDetour> _dummies = [ ];
 
     private static readonly EventWaitHandle _notifyDetours = new(true, EventResetMode.AutoReset);
 
-    static PendingDetourManager() {
+    static ParallelDetourManager() {
         Log.Info("Starting hook collection");
 
         _ = new Hook(typeof(ILHook).GetMethod(nameof(ILHook.Dispose)), On_ILHook_Dispose);
@@ -52,12 +44,11 @@ internal static class PendingDetourManager {
                     if (!Monitor.TryEnter(method))
                         continue;
                     try {
-                        ApplyFor(method);
+                        _dummies[method].ApplyPendingDetours();
                     }
                     finally {
                         Monitor.Exit(method);
                     }
-
                     continue;
                 }
 
@@ -72,26 +63,6 @@ internal static class PendingDetourManager {
             throw;
         }
         // ReSharper disable once FunctionNeverReturns
-    }
-
-    public static void ApplyFor(MethodBase method) {
-        Log.Debug($"applying pending detours for {method.GetID()}");
-        using Log.DebugNest nest = new();
-
-        PendingDetours detours = _pendingAdditions[method];
-
-        // force jit before applying any hooks, will add dummy detour if not already added
-        method.GetNativeStart();
-
-        while (detours.pending.TryDequeue(out IPendingDetour detour)) {
-            lock (detour.detour) {
-                if (_pendingRemovals.TryRemove(detour.detour, out _)) {
-                    Log.Debug("skipping removed detour");
-                    continue;
-                }
-                detour.InvokeCtor();
-            }
-        }
     }
 
     private static void On_ILHook_ctor(
@@ -115,8 +86,7 @@ internal static class PendingDetourManager {
             else {
                 Log.Debug("removing il hook");
                 using Log.DebugNest _ = new();
-                Log.Debug("adding pending removal");
-                _pendingRemovals.TryAdd(self, 0);
+                DummyDetour.RemoveDetour(self);
             }
         }
     }
@@ -137,8 +107,7 @@ internal static class PendingDetourManager {
             else {
                 Log.Debug("removing hook");
                 using Log.DebugNest _ = new();
-                Log.Debug("adding pending removal");
-                _pendingRemovals.TryAdd(self, 0);
+                DummyDetour.RemoveDetour(self);
             }
         }
     }
@@ -146,9 +115,8 @@ internal static class PendingDetourManager {
     private static void AddPendingDetour(IPendingDetour detour) {
         Log.Debug($"adding pending detour to {detour.method.GetID()}");
         using Log.DebugNest _ = new();
-        PendingDetours detours = _pendingAdditions.GetOrAdd(detour.method, method => new PendingDetours(method));
-        detours.dummy.TryAddAuto();
-        detours.pending.Enqueue(detour);
+        DummyDetour dummy = _dummies.GetOrAdd(detour.method, method => new DummyDetour(method));
+        dummy.AddPendingDetour(detour);
         _havePendingAdditions.Add(detour.method);
         _notifyDetours.Set();
     }
