@@ -33,6 +33,7 @@ internal class PendingHook(Hook hook, MethodBase from, MethodInfo to, object? ta
 
     public void InvokeCtor() {
         Log.Debug($"invoking hook ctor to {to.GetID()}");
+        using Log.DebugNest _ = new();
         Ctor ctor = _ctorHook is { IsValid: true, IsApplied: true } && _ctorTrampoline is not null
             ? _ctorTrampoline : _ctor;
         ctor(hook, from, to, target, ref config);
@@ -70,6 +71,7 @@ internal class PendingILHook(ILHook hook, MethodBase from, ILContext.Manipulator
 
     public void InvokeCtor() {
         Log.Debug($"invoking il hook ctor to {manipulator.Method.GetID()}");
+        using Log.DebugNest _ = new();
         Ctor ctor = _ctorHook is { IsValid: true, IsApplied: true } && _ctorTrampoline is not null
             ? _ctorTrampoline : _ctor;
         ctor(hook, from, manipulator, ref config);
