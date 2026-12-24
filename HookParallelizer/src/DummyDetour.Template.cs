@@ -85,7 +85,7 @@ internal partial class DummyDetour {
         private static void DummyDetourPopArgs(ulong p0, ulong p1, ulong p2, ulong p3) { }
         // ReSharper restore UnusedParameter.Local
 
-        public static (nint source, nint target) InstantiateFor(MethodBase sourceMethod) {
+        public static nint InstantiateFor(MethodBase sourceMethod) {
             nint sourceAddress = sourceMethod.GetNativeStart();
 
             nint targetAddress = DetourHelper.Native.MemAlloc((uint)_template.Length);
@@ -109,7 +109,7 @@ internal partial class DummyDetour {
             DetourHelper.Native.FlushICache(temp);
             DetourHelper.Native.Free(temp);
 
-            return (sourceAddress, targetAddress);
+            return targetAddress;
         }
     }
 }

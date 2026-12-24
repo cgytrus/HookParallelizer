@@ -28,12 +28,8 @@ internal partial class DummyDetour : IDisposable {
 
     private delegate void MonoProfilerJitDoneCallback(nint prof, nint method, nint ji);
 
-    private static readonly ConcurrentDictionary<MethodBase, DummyDetour> _added = [ ];
     private static readonly ConcurrentDictionary<nint, DummyDetour> _pending = [ ];
-
-    private readonly MethodBase _sourceMethod;
-    private nint _targetAddress;
-    private NativeDetour? _detour;
+    private static readonly ConcurrentDictionary<MethodBase, DummyDetour> _added = [ ];
 
     static DummyDetour() {
         RuntimeHelpers.RunClassConstructor(typeof(Template).TypeHandle);
@@ -50,13 +46,25 @@ internal partial class DummyDetour : IDisposable {
             return;
         _shouldSkipJitCallback = true;
         if (_pending.TryRemove(method, out DummyDetour instance)) {
-            Log.Debug($"jitted method for pending dummy detour {instance}");
-            using Log.DebugNest _ = new();
-            lock (instance._sourceMethod) {
-                instance.Add();
-            }
+            instance.SourceJitted();
         }
         _shouldSkipJitCallback = false;
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static void DummyDetourImpl(ulong methodHandleValue) {
+        Log.Debug($"called method with pending hooks: dummy ptr {methodHandleValue:x}");
+        using Log.DebugNest _ = new();
+
+        RuntimeMethodHandle handle = new();
+        _methodHandleCtor(ref handle, (nint)methodHandleValue);
+        MethodBase method = ((DetourRuntimeMonoPlatform)DetourHelper.Runtime).GetPin(handle).Method;
+        Log.Debug($"{method.GetID()}");
+
+        DummyDetour dummy = _added[method];
+        Log.Debug(dummy);
+
+        dummy.SourceCalled();
     }
 
     private static void On_Detour_TopUndo(Action<Detour> orig, Detour self) {
@@ -75,88 +83,105 @@ internal partial class DummyDetour : IDisposable {
         instance.TopApply(self);
     }
 
-    public DummyDetour(MethodBase method) {
-        _sourceMethod = method.Pin();
+    private readonly MethodBase _sourceMethod;
+    private nint _targetAddress;
+    private NativeDetour? _detour;
+    private nint _pendingTarget;
 
-        Log.Debug($"creating dummy detour {this}");
+    private bool isPending {
+        get {
+#if DEBUG
+            if (!_pending.TryGetValue(_sourceMethod.MethodHandle.Value, out DummyDetour existing))
+                return false;
+            if (existing != this)
+                Log.Error($"pending existing {existing} != this {this}");
+            return true;
+#else
+            return _pending.ContainsKey(_sourceMethod.MethodHandle.Value);
+#endif
+        }
+    }
+
+    private bool isAdded {
+        get {
+#if DEBUG
+            if (!_added.TryGetValue(_sourceMethod, out DummyDetour existing))
+                return false;
+            if (existing != this)
+                Log.Error($"added existing {existing} != this {this}");
+            return true;
+#else
+            return _added.ContainsKey(_sourceMethod);
+#endif
+        }
+    }
+
+    // ReSharper disable once ConvertToPrimaryConstructor
+    public DummyDetour(MethodBase method) => _sourceMethod = method;
+
+    public void TryAddAuto() {
+        if (isPending || isAdded)
+            return;
+
+        if (!TryGetNativeStart(_sourceMethod, out nint sourceAddress)) {
+            Log.Debug($"adding pending dummy detour {this}");
+            _pending[_sourceMethod.MethodHandle.Value] = this;
+            return;
+        }
+
+        Add(sourceAddress);
+    }
+
+    private void SourceJitted() {
+        Log.Debug($"jitted method for pending dummy detour {this}");
         using Log.DebugNest _ = new();
 
-        if (TryGetNativeStart(method) == 0) {
-            AddPending();
-        }
-        else {
-            Add();
-        }
+        // removed from pending by caller
+
+#if DEBUG
+        // should be impossible because if a method isnt jitted it cant be added, and it *just* got jitted
+        if (isAdded)
+            return;
+#endif
+
+        Add(_sourceMethod.GetNativeStart());
     }
 
-    private void AddPending() {
-        Log.Debug($"adding pending dummy detour {this}");
-        using Log.DebugNest _ = new();
-        if (_pending.TryGetValue(_sourceMethod.MethodHandle.Value, out DummyDetour existing)) {
-            Log.Warn("old dummy detour was not removed before adding new pending one");
-            using (new Log.DebugNest())
-                Log.Debug(existing);
-            existing.Done();
-        }
-        _pending[_sourceMethod.MethodHandle.Value] = this;
-    }
-
-    public void RemovePending() {
-        Log.Debug($"removing pending dummy detour {this}");
-        using Log.DebugNest nest = new();
-        if (!_pending.TryRemove(_sourceMethod.MethodHandle.Value, out _))
-            Log.Debug("was not pending");
-    }
-
-    private void Add() {
+    private void Add(nint sourceAddress) {
         Log.Debug($"adding dummy detour {this}");
         using Log.DebugNest nest = new();
 
-        (nint sourceAddress, _targetAddress) = Template.InstantiateFor(_sourceMethod);
+        _sourceMethod.Pin();
+        _added[_sourceMethod] = this;
+
+        if (_targetAddress == 0)
+            _targetAddress = Template.InstantiateFor(_sourceMethod);
 
         if (TryFindTopDetour(_sourceMethod, out Detour? topDetour)) {
             Log.Debug("reusing existing native detour");
             _detour = topDetour._TopDetour;
             TopUndo(topDetour);
+            _detour.ChangeTarget(_targetAddress);
         }
         else {
             _detour = new NativeDetour(sourceAddress, _targetAddress);
+            _pendingTarget = _targetAddress;
         }
-
-        if (_added.TryGetValue(_sourceMethod, out DummyDetour existing)) {
-            Log.Warn("old dummy detour was not removed before adding new one");
-            using (new Log.DebugNest())
-                Log.Debug(existing);
-            existing.Done();
-        }
-        _added[_sourceMethod] = this;
 
         Log.Debug($"{sourceAddress.ToString("x")} > {_targetAddress.ToString("x")}");
     }
 
-    [MethodImpl(MethodImplOptions.NoInlining)]
-    private static void DummyDetourImpl(ulong methodHandleValue) {
-        Log.Debug($"called method with pending hooks: dummy ptr {methodHandleValue:x}");
-        using Log.DebugNest _ = new();
-
-        RuntimeMethodHandle handle = new();
-        _methodHandleCtor(ref handle, (nint)methodHandleValue);
-        MethodBase method = ((DetourRuntimeMonoPlatform)DetourHelper.Runtime).GetPin(handle).Method;
-
-        Log.Debug($"{method.GetID()}");
-
-        PendingDetourManager.ApplyFor(method);
-    }
-
     private void TopUndo(Detour detour) {
+        if (!detour.IsTop)
+            return;
+
+#if DEBUG
         if (detour._TopDetour != _detour) {
             Log.Error("top detour is not our detour??");
         }
+#endif
 
-        _detour!.ChangeTarget(_targetAddress);
-
-        if (!detour.IsTop)
-            return;
+        _pendingTarget = _targetAddress;
 
         detour._TopDetour = null;
         detour.Method.Unpin();
@@ -164,46 +189,59 @@ internal partial class DummyDetour : IDisposable {
     }
 
     private void TopApply(Detour detour) {
-        _detour!.ChangeTarget(detour.TargetReal.GetNativeStart());
-
         if (detour.IsTop)
             return;
+
+        _pendingTarget = detour.TargetReal.GetNativeStart();
 
         detour._TopDetour = _detour;
         detour.Method.Pin();
         detour.TargetReal.Pin();
     }
 
-    public void Done() {
+    private void SourceCalled() {
+        lock (_sourceMethod) {
+            PendingDetourManager.ApplyFor(_sourceMethod);
+            Done();
+        }
+    }
+
+    private void Done() {
         Log.Debug($"dummy detour done {this}");
         using Log.DebugNest nest = new();
 
-        if (!TryFindTopDetour(_sourceMethod, out Detour? _)) {
-            // if there's no top detour for our source method
-            // that means the native detour is owned by us and we should dispose it
+        if (_pendingTarget == _targetAddress) {
             Log.Debug("no detours for source method, disposing native detour");
             _detour?.Dispose();
         }
+        else if (_pendingTarget != 0) {
+            Log.Debug($"changing target to {_pendingTarget.ToString("x")}");
+            _detour?.ChangeTarget(_pendingTarget);
+        }
+        else {
+            Log.Debug("not changing target");
+        }
 
         _detour = null;
-        _added.TryRemove(_sourceMethod, out _);
+        _pendingTarget = 0;
         _pending.TryRemove(_sourceMethod.MethodHandle.Value, out _);
+        if (_added.TryRemove(_sourceMethod, out _))
+            _sourceMethod.Unpin();
     }
 
+    // should never be disposed, dummy detours stay allocated forever
     public void Dispose() {
         Log.Debug($"disposing dummy detour {this}");
         using Log.DebugNest nest = new();
 
         Done();
 
-        _sourceMethod.Unpin();
-
         if (_targetAddress != 0)
             DetourHelper.Native.MemFree(_targetAddress);
     }
 
     public override string ToString() =>
-        $"@ {GetPinnedMethodHandle(_sourceMethod).Value.ToString("x")} ; {_sourceMethod.GetID()}";
+        $"@ {GetPinnedMethodHandle(_sourceMethod).Value.ToString("x")} ; {_sourceMethod.MethodHandle.Value.ToString("x")} ; {_sourceMethod.GetID()}";
 
     private static RuntimeMethodHandle GetPinnedMethodHandle(MethodBase method) =>
         ((DetourRuntimeMonoPlatform)DetourHelper.Runtime).GetPin(method.GetIdentifiable()).Handle;
@@ -234,8 +272,7 @@ internal partial class DummyDetour : IDisposable {
         return true;
     }
 
-    private static nint TryGetNativeStart(MethodBase method) {
-        nint res;
+    private static bool TryGetNativeStart(MethodBase method, out nint nativeStart) {
         unsafe {
             short* iFlags = (short*)(method.MethodHandle.Value + 2);
             short savedIFlags = *iFlags;
@@ -253,13 +290,13 @@ internal partial class DummyDetour : IDisposable {
             // TODO: handle the wrapper_type == MONO_WRAPPER_OTHER case in compile_special
             *iFlags |= (short)MethodImplAttributes.Runtime;
             try {
-                res = method.GetNativeStart();
+                nativeStart = method.GetNativeStart();
             }
             catch (Exception) {
-                res = 0;
+                nativeStart = 0;
             }
             *iFlags = savedIFlags;
         }
-        return res;
+        return nativeStart != 0;
     }
 }
